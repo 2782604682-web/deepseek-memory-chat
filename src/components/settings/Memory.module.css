@@ -294,6 +294,11 @@
 
 .preview {
   font-size: 12px;
+  /* 摘要可能很长：限定高度并允许滚动，否则内容会被弹窗裁掉 */
+  max-height: min(60vh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 6px;
 
   summary {
     cursor: pointer;

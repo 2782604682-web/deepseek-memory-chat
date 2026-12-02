@@ -238,6 +238,7 @@ export const zh = {
   contextShowSummary: '查看摘要',
   contextSummaryTitle: '对话摘要（替代了 {count} 条早期消息）',
   contextSummaryEmpty: '尚无摘要',
+  contextSummaryProgress: '摘要已覆盖 {covered} / {total} 条消息',
   contextOmittedWarning: '本次只发送最近 {sent} 轮，更早的 {omitted} 轮未发送（约 {tokens} tokens）',
   contextClearCheckpoint: '清除摘要（恢复完整历史）',
   tokensUnit: '{count} tokens',

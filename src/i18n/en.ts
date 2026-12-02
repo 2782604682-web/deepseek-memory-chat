@@ -246,6 +246,7 @@ export const en = {
   contextShowSummary: 'View summary',
   contextSummaryTitle: 'Conversation summary (replaces {count} earlier messages)',
   contextSummaryEmpty: 'No summary yet',
+  contextSummaryProgress: 'Summary covers {covered} / {total} messages',
   contextOmittedWarning:
     'Only the last {sent} turns were sent; {omitted} earlier turns were left out (~{tokens} tokens)',
   contextClearCheckpoint: 'Clear summary (restore full history)',

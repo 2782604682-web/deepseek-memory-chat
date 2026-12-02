@@ -139,8 +139,17 @@ const readBlock = (value: unknown): OutputBlockStart | null => {
       } as OutputBlockStart
     }
     case 'tool_use':
-      // 不展示客户端工具内容；交给回复归并层关闭这条回复的续写能力。
-      break
+      // 客户端工具调用：保留 id / name / 初始 input（完整参数多为片段累积，见 input_json_delta）
+      if (!isString(value.id) || !isString(value.name)) {
+        return null
+      }
+      return {
+        ...value,
+        type: 'tool_use',
+        id: value.id,
+        name: value.name,
+        input: isRecord(value.input) ? value.input : {},
+      } as OutputBlockStart
     default:
       return null
   }
@@ -160,6 +169,9 @@ const readDelta = (value: unknown): ContentBlockDelta | null => {
       return isString(value.signature) ? (value as ContentBlockDelta) : null
     case 'citations_delta':
       return isCitation(value.citation) ? (value as ContentBlockDelta) : null
+    case 'input_json_delta':
+      // 客户端工具的参数以 JSON 片段流式下发（start 里通常是空对象），漏掉它参数就全空了
+      return isString(value.partial_json) ? (value as ContentBlockDelta) : null
     default:
       return null
   }

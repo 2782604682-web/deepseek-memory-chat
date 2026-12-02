@@ -25,6 +25,7 @@ export const ContextPanel = () => {
   )
   const [checkpoint, setCheckpoint] = useState<CompactionCheckpoint | null>(null)
   const [historyTokens, setHistoryTokens] = useState(0)
+  const [totalMessages, setTotalMessages] = useState(0)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [showSummary, setShowSummary] = useState(false)
@@ -35,12 +36,14 @@ export const ContextPanel = () => {
       if (!activeId) {
         setCheckpoint(null)
         setHistoryTokens(0)
+        setTotalMessages(0)
         return
       }
       const latest = await getLatestCheckpoint(activeId)
       setCheckpoint(latest ?? null)
       if (session) {
         const visible = getVisibleMessages(session)
+        setTotalMessages(visible.length)
         setHistoryTokens(visible.reduce((sum, message) => sum + estimateLocalMessageTokens(message), 0))
       }
     })()
@@ -93,7 +96,10 @@ export const ContextPanel = () => {
           label={session.title || t('untitledChat')}
           description={
             checkpoint
-              ? t('contextSummaryTitle', { count: checkpoint.coveredIds.length })
+              ? t('contextSummaryProgress', {
+                  covered: checkpoint.coveredIds.length,
+                  total: totalMessages || checkpoint.coveredIds.length,
+                })
               : `${t('contextSummaryEmpty')} · ~${historyTokens.toLocaleString()} tokens`
           }
           action={
