@@ -214,6 +214,38 @@ export const countRemoteSessions = async (): Promise<number | null> => {
   return (data ?? []).filter((row) => !(row as { deleted?: boolean }).deleted).length
 }
 
+/**
+ * 导入/清空历史之后对齐云端：
+ * 被替换掉的旧会话在本地已不存在，必须写墓碑，否则下次拉取会把它们"复活"；
+ * 新导入的会话则要主动上传，不然另一台设备永远看不到。
+ */
+export const reconcileAfterHistoryReplace = async (previousIds: string[]): Promise<void> => {
+  if (!useAuth.getState().user) {
+    return
+  }
+  const db = await import('../chat/db.js')
+  const current = new Set((await db.loadSessionSummaries()).map((item) => item.id))
+  useSync.setState({ active: true })
+  for (const id of previousIds) {
+    if (current.has(id)) {
+      continue
+    }
+    try {
+      await pushSession(id)
+    } catch (error) {
+      setError(error)
+    }
+  }
+  for (const id of current) {
+    try {
+      await pushSession(id)
+    } catch (error) {
+      setError(error)
+    }
+  }
+  useSync.setState({ lastSyncAt: Date.now() })
+}
+
 /** 实际推送待同步队列；全量同步时也要用，所以不检查 running 标记 */
 const drainPending = async (): Promise<void> => {
   const ids = [...useSync.getState().pending]

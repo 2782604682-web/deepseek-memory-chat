@@ -417,6 +417,8 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
   }
   set({ importingHistory: true })
   try {
+    // 记下替换前的会话，导入完成后要把它们在云端写成墓碑，否则会被拉回来
+    const previousIds = get().sessions.map((item) => item.id)
     for (const controller of Object.values(get().streaming)) {
       controller.abort()
     }
@@ -441,6 +443,10 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     clearAllDrafts()
     // 导入的对话是全新 id，旧摘要的锚点再也命中不了：直接清掉，别留成孤儿
     void pruneOrphanCheckpoints(summaries.map((item) => item.id)).catch(() => undefined)
+    // 云端也要跟着改：旧的写墓碑、新的上传，否则另一端会把旧对话拉回来
+    void import('../cloud/sync.js')
+      .then((sync) => sync.reconcileAfterHistoryReplace(previousIds))
+      .catch(() => undefined)
     set({
       ready: true,
       initError: false,
