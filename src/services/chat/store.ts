@@ -1024,7 +1024,9 @@ const createToolContext = (sessionId: string, signal: AbortSignal, history: () =
  */
 const compacting = new Set<string>()
 /** 单次压缩最多打包多少 token：超长历史分段压，避免一次请求撑爆上下文 */
-const MAX_COMPACT_TOKENS = 40_000
+const MAX_COMPACT_TOKENS = 60_000
+/** 单次压缩最多覆盖多少条消息，避免极短消息把一次请求拉得过长 */
+const MAX_COMPACT_MESSAGES = 1_000
 /** 同一会话两次自动压缩的最小间隔 */
 const COMPACT_COOLDOWN_MS = 60_000
 /** 各会话上次发起压缩的时间，用于节流 */
@@ -1059,7 +1061,10 @@ export const compactSession = async (
   let tokens = 0
   for (const round of plan.rounds) {
     const cost = estimateLocalMessageTokens(round[0]) + estimateLocalMessageTokens(round[1])
-    if (chunk.length > 0 && tokens + cost > MAX_COMPACT_TOKENS) {
+    if (
+      chunk.length > 0 &&
+      (tokens + cost > MAX_COMPACT_TOKENS || chunk.length * 2 >= MAX_COMPACT_MESSAGES)
+    ) {
       break
     }
     chunk.push(round)

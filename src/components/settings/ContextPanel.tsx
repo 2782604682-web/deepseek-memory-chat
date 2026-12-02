@@ -122,9 +122,9 @@ export const ContextPanel = () => {
                       setMessage(t('changeApiKey'))
                       return
                     }
-                    // 一次点击连压 3 段：长历史需要多段才能追上，但单次成本可控
+                    // 一次点击连压 4 段：每段最多 60k token / 1000 条消息，长历史点几次就能追上
                     let latest = null as Awaited<ReturnType<typeof compactSession>> | null
-                    for (let i = 0; i < 3; i += 1) {
+                    for (let i = 0; i < 4; i += 1) {
                       const result = await compactSession(
                         activeId,
                         getVisibleMessages(session),
