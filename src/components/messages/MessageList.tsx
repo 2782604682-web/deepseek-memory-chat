@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMobile } from '../../app/viewport.js'
+import { useTranslate } from '../../i18n/index.js'
 import {
   buildMessageVersions,
   getVisibleMessages,
@@ -32,6 +33,12 @@ import styles from './MessageList.module.css'
 /** 距底部小于该值时视为在底部，流式内容增长时跟随 */
 const STICKY_THRESHOLD = 40
 const EMPTY_VERSIONS: MessageVersions = { ids: [], index: -1 }
+/**
+ * 首屏渲染最近多少条消息。导入的长对话可能有几千条，
+ * 全量挂载会让每次状态更新都重排几千个 Markdown 组件（表现为发送后卡顿十几秒）。
+ */
+const INITIAL_WINDOW = 40
+const WINDOW_STEP = 40
 
 export const MessageList = ({
   session,
@@ -49,6 +56,27 @@ export const MessageList = ({
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
   const messages = getVisibleMessages(session)
+  const t = useTranslate()
+  const [windowSize, setWindowSize] = useState(INITIAL_WINDOW)
+  /** 展开更早消息前记录的滚动高度，用于把视口锚在当前内容上 */
+  const growAnchorRef = useRef<number | null>(null)
+  const start = Math.max(0, messages.length - windowSize)
+  const shown = start > 0 ? messages.slice(start) : messages
+
+  // 切换会话时回到首屏窗口大小
+  useEffect(() => {
+    setWindowSize(INITIAL_WINDOW)
+  }, [session.id])
+
+  // 展开更早消息后补偿滚动位移，避免视口被新内容顶走
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    const previousHeight = growAnchorRef.current
+    if (el && previousHeight !== null) {
+      el.scrollTop += el.scrollHeight - previousHeight
+      growAnchorRef.current = null
+    }
+  }, [windowSize])
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
   )
@@ -139,21 +167,40 @@ export const MessageList = ({
     return () => el.removeEventListener('scroll', onScroll)
   }, [isMobile, scrollToBottom])
 
-  const lastIndex = messages.length - 1
+  const lastIndex = shown.length - 1
   const uploadRetryId = getUploadRetryId(messages, streaming)
   return (
     <ScrollToBottomContext.Provider value={scrollToBottom}>
       <div ref={isMobile ? undefined : scrollRef} className={styles.container}>
         <div ref={isMobile ? scrollRef : undefined} className={styles.scroll}>
           <div ref={contentRef} className={styles.column}>
-            {messages.map((message, index) =>
+            {start > 0 ? (
+              <div className={styles.earlier}>
+                <button
+                  type="button"
+                  className={styles.earlierButton}
+                  onClick={() => {
+                    growAnchorRef.current = scrollRef.current?.scrollHeight ?? null
+                    setWindowSize((size) => size + WINDOW_STEP)
+                  }}
+                >
+                  {t('showEarlierMessages', {
+                    count: Math.min(WINDOW_STEP, start),
+                  })}
+                  <span className={styles.earlierCount}>
+                    {t('earlierMessagesHidden', { count: start })}
+                  </span>
+                </button>
+              </div>
+            ) : null}
+            {shown.map((message, index) =>
               message.role === 'user' ? (
                 <UserMessage
                   key={message.id}
                   sessionId={session.id}
                   message={message}
                   retryUploadId={uploadRetryId}
-                  isFirst={index === 0}
+                  isFirst={start === 0 && index === 0}
                   isLast={index === lastIndex || index === lastIndex - 1}
                   busy={streaming}
                   versions={versions.get(message.id) ?? EMPTY_VERSIONS}

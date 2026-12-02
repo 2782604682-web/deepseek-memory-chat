@@ -48,8 +48,16 @@ const toReplyBlock = (block: OutputBlockStart, now: number): ReplyBlock | null =
     case 'web_fetch_tool_result':
       return block
     case 'tool_use':
-      // 客户端工具：流式期间 input 为空对象，由 input_json_delta 累积 rawInput
-      return { type: 'tool_use', id: block.id, name: block.name, input: {}, rawInput: '', startedAt: now }
+      // 服务端在 content_block_start 就下发完整 input；input_json_delta 只是补充形式，
+      // 因此这里必须保留 block.input，否则参数会在流式期间丢失
+      return {
+        type: 'tool_use',
+        id: block.id,
+        name: block.name,
+        input: (block.input as Record<string, unknown> | undefined) ?? {},
+        rawInput: '',
+        startedAt: now,
+      }
     default:
       return null
   }
@@ -133,14 +141,18 @@ export const applyEvent = (
           return { ...block, endedAt: now }
         }
         if (block.type === 'tool_use') {
-          // 解析累积的 JSON；失败时保留空对象，由运行器报错给模型
-          const raw = block.rawInput ?? ''
-          let input: Record<string, unknown> = {}
-          try {
-            const parsed: unknown = raw.trim() ? JSON.parse(raw) : {}
-            input = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {}
-          } catch {
-            input = {}
+          // 只有真的收到流式片段才用解析结果覆盖；否则保留 start 里已完整的参数
+          const raw = (block.rawInput ?? '').trim()
+          let input = block.input
+          if (raw) {
+            try {
+              const parsed: unknown = JSON.parse(raw)
+              if (typeof parsed === 'object' && parsed !== null) {
+                input = parsed as Record<string, unknown>
+              }
+            } catch {
+              // 片段不完整或非法：保留已有参数，别把它清空
+            }
           }
           return { ...block, input, rawInput: undefined, endedAt: now }
         }

@@ -1023,6 +1023,12 @@ const createToolContext = (sessionId: string, signal: AbortSignal, history: () =
  * 失败不阻塞发送（保留原文）；同一会话同时只压缩一次。
  */
 const compacting = new Set<string>()
+/** 单次压缩最多打包多少 token：超长历史分段压，避免一次请求撑爆上下文 */
+const MAX_COMPACT_TOKENS = 40_000
+/** 同一会话两次自动压缩的最小间隔 */
+const COMPACT_COOLDOWN_MS = 60_000
+/** 各会话上次发起压缩的时间，用于节流 */
+const lastCompactAt = new Map<string, number>()
 export const compactSession = async (
   sessionId: string,
   history: Message[],
@@ -1047,16 +1053,32 @@ export const compactSession = async (
   if (!plan) {
     return null
   }
-  const tokens = plan.rounds.reduce(
-    (sum, [user, reply]) => sum + estimateLocalMessageTokens(user) + estimateLocalMessageTokens(reply),
-    0
-  )
+  // 一次只压最旧的一段：历史很长时整段打包会超出上下文窗口，既压不动又白花钱。
+  // 多次压缩会依次向前推进（planCompaction 从上一个 checkpoint 之后开始）。
+  const chunk: [UserMessage, AssistantMessage][] = []
+  let tokens = 0
+  for (const round of plan.rounds) {
+    const cost = estimateLocalMessageTokens(round[0]) + estimateLocalMessageTokens(round[1])
+    if (chunk.length > 0 && tokens + cost > MAX_COMPACT_TOKENS) {
+      break
+    }
+    chunk.push(round)
+    tokens += cost
+  }
+  if (chunk.length === 0) {
+    return null
+  }
   if (!force && tokens < settings.compactThresholdTokens) {
     return null
   }
+  // 自动压缩节流：同一会话两次之间至少隔一分钟，避免每条消息都发起一次摘要请求
+  if (!force && Date.now() - (lastCompactAt.get(sessionId) ?? 0) < COMPACT_COOLDOWN_MS) {
+    return null
+  }
   compacting.add(sessionId)
+  lastCompactAt.set(sessionId, Date.now())
   try {
-    const transcript = toTranscript(plan.rounds)
+    const transcript = toTranscript(chunk)
     const prompt = plan.inheritedSummary
       ? `Here is the summary of the earlier part of the conversation:\n\n${plan.inheritedSummary}\n\nNow extend it with the following later messages. Output the complete updated summary (old + new), same format.\n\n${transcript}`
       : transcript
@@ -1081,8 +1103,12 @@ export const compactSession = async (
     const checkpoint: CompactionCheckpoint = {
       id: createId(),
       sessionId,
-      afterMessageId: plan.afterMessageId,
-      coveredIds: plan.coveredIds,
+      // 边界与覆盖范围都按实际压的这一段算，而不是整个计划
+      afterMessageId: chunk.at(-1)?.[1].id ?? plan.afterMessageId,
+      coveredIds: [
+        ...plan.inheritedCoveredIds,
+        ...chunk.flatMap(([user, reply]) => [user.id, reply.id]),
+      ],
       summary,
       model: MODEL,
       coveredTokens: tokens,

@@ -116,9 +116,29 @@ export const ContextPanel = () => {
                       setMessage(t('changeApiKey'))
                       return
                     }
-                    const result = await compactSession(activeId, getVisibleMessages(session), apiKey, undefined, true)
-                    setMessage(result ? t('contextCompactDone', { count: result.coveredIds.length }) : t('contextCompactNothing'))
-                    setCheckpoint(result ?? checkpoint)
+                    // 一次点击连压 3 段：长历史需要多段才能追上，但单次成本可控
+                    let latest = null as Awaited<ReturnType<typeof compactSession>> | null
+                    for (let i = 0; i < 3; i += 1) {
+                      const result = await compactSession(
+                        activeId,
+                        getVisibleMessages(session),
+                        apiKey,
+                        undefined,
+                        true
+                      )
+                      if (!result) {
+                        break
+                      }
+                      latest = result
+                    }
+                    setMessage(
+                      latest
+                        ? t('contextCompactDone', { count: latest.coveredIds.length })
+                        : t('contextCompactNothing')
+                    )
+                    if (latest) {
+                      setCheckpoint(latest)
+                    }
                   } catch (error) {
                     setMessage(t('contextCompactFailed', { message: error instanceof Error ? error.message : String(error) }))
                   } finally {
@@ -126,7 +146,7 @@ export const ContextPanel = () => {
                   }
                 }}
               >
-                {t('contextCompactNow')}
+                {busy ? t('contextCompacting') : t('contextCompactNow')}
               </Button>
               {checkpoint ? (
                 <Button variant="dangerOutlined" size="s" onClick={() => setConfirmClear(true)}>

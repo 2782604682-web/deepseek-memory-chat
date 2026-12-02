@@ -35,3 +35,33 @@
   margin: 0 auto;
   padding-bottom: 24px;
 }
+
+/* ---- 更早消息的加载入口 ---- */
+
+.earlier {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 12px;
+}
+
+.earlierButton {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 100px;
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--dsw-alias-border-l1);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.earlierCount {
+  color: var(--dsw-alias-label-caption);
+}

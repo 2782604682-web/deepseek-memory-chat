@@ -124,7 +124,11 @@ const ContextNotice = ({ trace }: { trace: PipelineTrace }) => {
   }
   if (trace.omittedRounds > 0) {
     bits.push(
-      t('contextOmittedWarning', { count: trace.omittedRounds, tokens: trace.omittedTokens })
+      t('contextOmittedWarning', {
+        sent: trace.sentRounds,
+        omitted: trace.omittedRounds,
+        tokens: trace.omittedTokens.toLocaleString(),
+      })
     )
   }
   if (bits.length === 0) {

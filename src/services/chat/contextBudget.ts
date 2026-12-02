@@ -49,8 +49,23 @@ export const estimateMessagesTokens = (messages: MessageParam[]): number => {
   return total
 }
 
-/** 本地消息的估算 token，用于压缩前评估覆盖区间 */
+/**
+ * 本地消息的估算 token，用于压缩前评估覆盖区间。
+ * 消息是不可变对象，按对象身份缓存结果：历史很长时避免每次发送都重扫上百万字符。
+ */
+const localTokenCache = new WeakMap<Message, number>()
+
 export const estimateLocalMessageTokens = (message: Message): number => {
+  const cached = localTokenCache.get(message)
+  if (cached !== undefined) {
+    return cached
+  }
+  const total = computeLocalMessageTokens(message)
+  localTokenCache.set(message, total)
+  return total
+}
+
+const computeLocalMessageTokens = (message: Message): number => {
   if (message.role === 'user') {
     return estimateText(message.content) + message.files.length * 400 + 8
   }
