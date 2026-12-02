@@ -137,8 +137,8 @@ export const verifyCode = async (recipient: string, code: string): Promise<boole
       isExistingUser: pending.isExistingUser,
       token: code,
     })
-    if (error) {
-      set({ error: error.message })
+    if (error || !session) {
+      set({ error: error?.message ?? '登录失败，请重试' })
       return false
     }
     pendingOtp = null

@@ -185,8 +185,12 @@ const calculate: ToolDefinition = {
         return 'error: expression contains unsupported characters'
       }
       // eslint-disable-next-line no-new-func
-      const value = Function(`"use strict"; return (${expression})`) as unknown
-      return typeof value === 'number' && Number.isFinite(value) ? String(value) : `error: not a finite number (${String(value)})`
+      const evaluate = Function(`"use strict"; return (${expression})`) as () => unknown
+      // 必须调用：只写 Function(...) 得到的是函数对象本身，会被误判成非数字
+      const value = evaluate()
+      return typeof value === 'number' && Number.isFinite(value)
+        ? String(value)
+        : `error: not a finite number (${String(value)})`
     } catch (error) {
       return `error: ${error instanceof Error ? error.message : String(error)}`
     }
