@@ -334,7 +334,8 @@ const expandAssistantWithTools = (reply: AssistantMessage, prefix: boolean, thin
     if (currentBlocks.length === 0) {
       return
     }
-    const param = toAssistantParam({ ...reply, blocks: currentBlocks, tools: [] }, false, false)
+    // 保留 tools：toAssistantParam 靠它判断哪些 tool_use 有对应结果，丢了会只剩 tool_result
+    const param = toAssistantParam({ ...reply, blocks: currentBlocks }, false, false)
     if (param.content.length > 0) {
       segments.push(param)
     }
@@ -368,7 +369,7 @@ const expandAssistantWithTools = (reply: AssistantMessage, prefix: boolean, thin
   const last = segments.at(-1)
   if (last && last.role === 'assistant' && lastToolIndex >= 0 && (prefix || thinking)) {
     segments[segments.length - 1] = toAssistantParam(
-      { ...reply, blocks: reply.blocks.slice(lastToolIndex + 1), tools: [] },
+      { ...reply, blocks: reply.blocks.slice(lastToolIndex + 1) },
       prefix,
       thinking
     )

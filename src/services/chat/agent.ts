@@ -63,13 +63,15 @@ export const runAgent = async (options: AgentRunOptions): Promise<AgentRunResult
       }
       onStep?.(step)
       const blockIndexes = new Map<number, number>()
+      // reply.blocks 跨轮累积，记下本轮起点，之后只处理本轮新增的块
+      const roundStart = reply.blocks.length
       const events = streamMessage(
         apiKey,
         {
           ...request,
           messages,
+          // 不显式传 tool_choice：默认即 auto，避免服务端不认该字段时整轮请求失败
           tools: [...serverTools, ...enabledTools],
-          ...(enabledTools.length > 0 ? { tool_choice: { type: 'auto' } } : {}),
         },
         signal
       )
@@ -79,11 +81,12 @@ export const runAgent = async (options: AgentRunOptions): Promise<AgentRunResult
       }
       emit(settleReply(reply, 'done', Date.now()))
 
+      const roundBlocks = reply.blocks.slice(roundStart)
       if (reply.stopReason !== 'tool_use' || !clientTools) {
         return { reply }
       }
-      // 收集本轮所有 tool_use 块，逐个执行
-      const calls = reply.blocks.filter((block) => block.type === 'tool_use')
+      // 只执行本轮的调用：上一轮的 tool_use 已经带过结果，重复执行会导致 id 重复
+      const calls = roundBlocks.filter((block) => block.type === 'tool_use')
       if (calls.length === 0) {
         return { reply }
       }
@@ -118,7 +121,7 @@ export const runAgent = async (options: AgentRunOptions): Promise<AgentRunResult
       }
       // 下一轮：assistant(tool_use…) → user(tool_result…)
       const assistantBlocks: AssistantBlockParam[] = []
-      for (const block of reply.blocks) {
+      for (const block of roundBlocks) {
         if (block.type === 'text') {
           if (block.text) {
             assistantBlocks.push({ type: 'text', text: block.text })
