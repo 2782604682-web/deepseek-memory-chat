@@ -100,8 +100,30 @@ const getDB = () =>
 export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
   (await (await getDB()).getAll('sessionSummaries')).map(toSessionSummary)
 
+/**
+ * 读取时自愈：落盘的回答不可能是「正在生成」的状态。
+ * 否则同步过来的、或上次异常退出留下的 streaming 会让界面一直显示「继续生成」。
+ */
+const reviveSession = (session: Session | undefined): Session | undefined => {
+  if (!session) {
+    return session
+  }
+  let changed = false
+  const messages = session.messages.map((message) => {
+    if (
+      message.role === 'assistant' &&
+      (message.status === 'streaming' || message.status === 'pending')
+    ) {
+      changed = true
+      return { ...message, status: 'stopped' as const }
+    }
+    return message
+  })
+  return changed ? { ...session, messages } : session
+}
+
 export const loadSession = async (id: string): Promise<Session | undefined> =>
-  (await getDB()).get('sessions', id)
+  reviveSession(await (await getDB()).get('sessions', id))
 
 export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<void> => {
   const summary = storedSummary(session)

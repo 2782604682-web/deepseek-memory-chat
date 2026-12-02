@@ -119,20 +119,42 @@ const pullSessions = async (): Promise<void> => {
   }
 }
 
+/**
+ * 推送单个会话。判据只看 IndexedDB 里有没有这条记录：
+ * 早期实现用「内存列表里有没有」判断，刷新后列表是空的，
+ * 会把真实会话当成已删除上传成墓碑，反过来把云端数据抹掉。
+ */
 const pushSession = async (sessionId: string): Promise<void> => {
   const db = await import('../chat/db.js')
-  const store = await import('../chat/store.js')
   const session = await db.loadSession(sessionId)
-  const inList = store.useChatStore.getState().sessions.some((s) => s.id === sessionId)
+  if (!session) {
+    // 本地确实没有这条：写墓碑，让其他设备跟着删
+    const { error } = await cloud.database.from('sessions').upsert(
+      {
+        id: sessionId,
+        title: '',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        data: {},
+        revision: 1,
+        deleted: true,
+      } as never,
+      { onConflict: 'id' }
+    )
+    if (error) {
+      throw error
+    }
+    return
+  }
   const { error } = await cloud.database.from('sessions').upsert(
     {
       id: sessionId,
-      title: session && inList ? session.title : '',
-      created_at: session ? new Date(session.createdAt).toISOString() : new Date().toISOString(),
-      updated_at: new Date(inList && session ? session.updatedAt : Date.now()).toISOString(),
-      data: inList && session ? (session as unknown as Record<string, unknown>) : {},
+      title: session.title,
+      created_at: new Date(session.createdAt).toISOString(),
+      updated_at: new Date(session.updatedAt).toISOString(),
+      data: session as unknown as Record<string, unknown>,
       revision: 1,
-      deleted: !(inList && session),
+      deleted: false,
     } as never,
     { onConflict: 'id' }
   )
@@ -222,23 +244,28 @@ const pullCompaction = async (): Promise<void> => {
   await mergeCheckpoints((data ?? []).map((row) => row.checkpoint as CompactionCheckpoint))
 }
 
-/** 登录后的首次同步：拉云端 → 推本地脏数据 */
+/** 登录后的首次同步：拉云端 → 推本地脏数据。每一步独立容错，一步失败不影响其余 */
 export const fullSync = async (): Promise<void> => {
   if (!useAuth.getState().user) {
     return
   }
   useSync.setState({ running: true, error: null, active: true })
+  const step = async (task: () => Promise<void>) => {
+    try {
+      await task()
+    } catch (error) {
+      setError(error)
+    }
+  }
   try {
-    await pullMemory()
-    await pullWorld()
-    await pullCompaction()
-    await pullSessions()
+    await step(pullMemory)
+    await step(pullWorld)
+    await step(pullCompaction)
+    await step(pullSessions)
     // 登录前产生的会话从未标记为脏，首次同步要一并补齐
-    await markAllLocalDirty()
-    await drainPending()
+    await step(markAllLocalDirty)
+    await step(drainPending)
     useSync.setState({ lastSyncAt: Date.now() })
-  } catch (error) {
-    setError(error)
   } finally {
     useSync.setState({ running: false })
   }
