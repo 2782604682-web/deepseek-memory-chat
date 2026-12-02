@@ -38,6 +38,18 @@ export const getLatestCheckpoint = async (sessionId: string): Promise<Compaction
   return all.sort((a, b) => b.createdAt - a.createdAt)[0]
 }
 
+/** 每个会话的最新 checkpoint，按更新时间倒序；用于「全部对话的摘要」列表 */
+export const listLatestCheckpoints = async (): Promise<CompactionCheckpoint[]> => {
+  const latest = new Map<string, CompactionCheckpoint>()
+  for (const item of await list()) {
+    const existing = latest.get(item.sessionId)
+    if (!existing || item.createdAt > existing.createdAt) {
+      latest.set(item.sessionId, item)
+    }
+  }
+  return [...latest.values()].sort((a, b) => b.createdAt - a.createdAt)
+}
+
 export const saveCheckpoint = async (checkpoint: CompactionCheckpoint): Promise<void> => {
   const others = (await list()).filter((item) => item.id !== checkpoint.id)
   await persistAll([...others, checkpoint])

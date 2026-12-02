@@ -258,7 +258,14 @@ const searchConversation: ToolDefinition = {
   },
   async execute(input, ctx) {
     const record = asRecord(input)
-    const query = str(record.query, 'query').toLowerCase()
+    // 按空格拆成多个词，要求全部出现即可（不要求连续），否则「浙大 徽章」这种永远匹配不到
+    const terms = str(record.query, 'query')
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
+    if (terms.length === 0) {
+      return 'error: query is empty'
+    }
     const limit = typeof record.limit === 'number' ? Math.min(Math.max(1, Math.floor(record.limit)), 20) : 8
     const matches: string[] = []
     for (const message of ctx.history()) {
@@ -266,17 +273,19 @@ const searchConversation: ToolDefinition = {
         message.role === 'user'
           ? message.content
           : message.blocks.map((block) => (block.type === 'text' ? block.text : '')).join('')
-      const index = text.toLowerCase().indexOf(query)
-      if (index >= 0) {
-        const start = Math.max(0, index - 160)
-        const snippet = text.slice(start, index + query.length + 240)
-        matches.push(`[${message.role}] …${snippet}…`)
-        if (matches.length >= limit) {
-          break
-        }
+      const lower = text.toLowerCase()
+      if (!terms.every((term) => lower.includes(term))) {
+        continue
+      }
+      const index = Math.max(0, lower.indexOf(terms[0]))
+      const start = Math.max(0, index - 160)
+      const snippet = text.slice(start, index + 240)
+      matches.push(`[${message.role}] …${snippet}…`)
+      if (matches.length >= limit) {
+        break
       }
     }
-    return matches.length === 0 ? '(no matches)' : matches.join('\n\n')
+    return matches.length === 0 ? `(no matches for: ${terms.join(' + ')})` : matches.join('\n\n')
   },
 }
 

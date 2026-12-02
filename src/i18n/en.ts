@@ -254,6 +254,10 @@ export const en = {
   contextCarryTitle: 'Continued conversation',
   contextCarryDone: 'New conversation created with the summary',
   contextNoActiveChat: 'Open a conversation to compact it or carry its summary',
+  contextAllSummaries: 'Summaries of all conversations',
+  contextAllSummariesDesc:
+    'Each conversation keeps its own summary. They are listed here so you do not have to switch conversations.',
+  contextSummaryCovered: 'Covers {count} messages',
   tokensUnit: '{count} tokens',
   agentTitle: 'Agent mode',
   agentDescription: 'Lets the model call client-side tools: memory read/write, current time, calculator, web fetch and in-conversation search. Every call is shown in the reply.',

@@ -3,7 +3,7 @@ import { useTranslate } from '../../i18n/index.js'
 import { SAFE_HISTORY_TOKENS, setMemorySetting, useSettings } from '../../services/settings.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
-import { getLatestCheckpoint, deleteCheckpoints, saveCheckpoint } from '../../services/chat/compactionStore.js'
+import { getLatestCheckpoint, deleteCheckpoints, saveCheckpoint, listLatestCheckpoints } from '../../services/chat/compactionStore.js'
 import { compactSession, createSession } from '../../services/chat/store.js'
 import { createId } from '../../utils/id.js'
 import { closeSettings } from './settingsDialogState.js'
@@ -30,7 +30,10 @@ export const ContextPanel = () => {
   const [totalMessages, setTotalMessages] = useState(0)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
-  const [showSummary, setShowSummary] = useState(false)
+  /** 正在查看的摘要；来自当前会话或「全部对话」列表 */
+  const [viewing, setViewing] = useState<CompactionCheckpoint | null>(null)
+  const [allSummaries, setAllSummaries] = useState<CompactionCheckpoint[]>([])
+  const sessions = useChatStore((state) => state.sessions)
   const [confirmClear, setConfirmClear] = useState(false)
 
   useEffect(() => {
@@ -50,6 +53,14 @@ export const ContextPanel = () => {
       }
     })()
   }, [activeId, session?.messages.length, session?.updatedAt])
+
+  // 汇总所有对话的最新摘要，省得为了看一眼来回切换对话
+  useEffect(() => {
+    void listLatestCheckpoints().then(setAllSummaries)
+  }, [activeId, checkpoint])
+
+  const titleOf = (sessionId: string) =>
+    sessions.find((item) => item.id === sessionId)?.title || t('untitledChat')
 
   const num = (key: 'maxHistoryTokens' | 'keepRecentRounds' | 'compactThresholdTokens' | 'compactKeepRecentRounds', min: number, max: number) => ({
     type: 'number' as const,
@@ -106,7 +117,7 @@ export const ContextPanel = () => {
           action={
             <div className={styles.editorFlags}>
               {checkpoint ? (
-                <Button variant="outlined" size="s" onClick={() => setShowSummary(true)}>
+                <Button variant="outlined" size="s" onClick={() => setViewing(checkpoint)}>
                   {t('contextShowSummary')}
                 </Button>
               ) : null}
@@ -192,11 +203,29 @@ export const ContextPanel = () => {
         // 没有打开对话时也给个说明，避免整块消失让人以为功能没了
         <Cell label={t('contextSummaryEmpty')} description={t('contextNoActiveChat')} />
       )}
+      {allSummaries.length > 0 ? (
+        <>
+          <Cell label={t('contextAllSummaries')} description={t('contextAllSummariesDesc')} />
+          {allSummaries.map((item) => (
+            <div key={item.id} className={styles.summaryRow}>
+              <div className={styles.summaryTitle}>
+                <span>{titleOf(item.sessionId)}</span>
+                <span className={styles.summaryMeta}>
+                  {t('contextSummaryCovered', { count: item.coveredIds.length })}
+                </span>
+              </div>
+              <Button variant="outlined" size="s" onClick={() => setViewing(item)}>
+                {t('contextShowSummary')}
+              </Button>
+            </div>
+          ))}
+        </>
+      ) : null}
       {message ? <div className={styles.hint}>{message}</div> : null}
-      {showSummary && checkpoint ? (
-        <Modal title={t('contextShowSummary')} className={styles.worldEditor} closable onClose={() => setShowSummary(false)}>
+      {viewing ? (
+        <Modal title={titleOf(viewing.sessionId)} className={styles.worldEditor} closable onClose={() => setViewing(null)}>
           <div className={styles.preview}>
-            <Markdown content={checkpoint.summary} loading={false} cacheKey={`checkpoint-${checkpoint.id}`} disableLink={false} />
+            <Markdown content={viewing.summary} loading={false} cacheKey={`checkpoint-${viewing.id}`} disableLink={false} />
           </div>
         </Modal>
       ) : null}
