@@ -67,7 +67,20 @@ export type ThinkingStep = { type: 'thinking'; key: string; blocks: ThinkingPart
 /** 工具调用前输出的说明文字 */
 export type PreambleStep = { type: 'text'; key: string; markdown: string }
 
-export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | PreambleStep
+export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | PreambleStep | ClientToolStep
+
+/** 客户端工具调用（Agent 模式）：一次调用 + 结果 */
+export type ClientToolStep = {
+  type: 'client_tool'
+  key: string
+  id: string
+  name: string
+  input: Record<string, unknown>
+  /** 有结果即完成；没有则按 streaming 判断进行中/失败 */
+  result: { content: string; isError: boolean } | null
+  status: ToolStatus
+  elapsedMs: number | null
+}
 
 export type ReplyView = {
   steps: Step[]
@@ -251,6 +264,27 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
         mergedThinking = { type: 'thinking', key: `thinking-${index}`, blocks: [block] }
         steps.push(mergedThinking)
       }
+      return
+    }
+    if (block.type === 'tool_use') {
+      // 客户端工具（Agent 模式）在本地执行，结果按调用 id 存在 reply.tools 里
+      const round = reply.tools?.find((item) => item.call.id === block.id)
+      flushPreamble()
+      steps.push({
+        type: 'client_tool',
+        key: block.id,
+        id: block.id,
+        name: block.name,
+        input: block.input,
+        result: round
+          ? { content: round.result.content, isError: round.result.is_error === true }
+          : null,
+        status: round ? (round.result.is_error ? 'failed' : 'done') : streaming ? 'wip' : 'failed',
+        elapsedMs:
+          round?.startedAt !== undefined && round.endedAt !== undefined
+            ? round.endedAt - round.startedAt
+            : null,
+      })
       return
     }
     if (block.type !== 'server_tool_use') {

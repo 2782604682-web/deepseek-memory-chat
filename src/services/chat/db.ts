@@ -2,7 +2,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { toSessionSummary, type Session, type SessionSummary } from './types.js'
 
 /** IndexedDB 存储结构版本；新增或调整存储、索引时递增。 */
-const DB_VERSION = 11
+const DB_VERSION = 12
 
 /** 文件原件按附件的本地 id 存储，所有引用同一 id 的消息共用一份；用于缩略图、打开查看，以及没有 serverId 时补传。 */
 export type StoredFile = {
@@ -29,6 +29,14 @@ interface ChatDB extends DBSchema {
    */
   sessionsStaging: { key: string; value: Session }
   filesStaging: { key: string; value: StoredFile }
+  /** 长期记忆文件，路径即主键 */
+  memoryFiles: { key: string; value: unknown }
+  /** 世界书条目 */
+  worldEntries: { key: string; value: unknown }
+  /** 摘要压缩检查点，按 sessionId 索引 */
+  compactionCheckpoints: { key: string; value: unknown; indexes: { sessionId: string } }
+  /** 云同步元数据（每个本地实体的 revision 等） */
+  syncMeta: { key: string; value: unknown }
 }
 
 let dbPromise: Promise<IDBPDatabase<ChatDB>> | null = null
@@ -57,10 +65,24 @@ const getDB = () =>
   (dbPromise ??= openDB<ChatDB>('chat-demo', DB_VERSION, {
     upgrade(db, _oldVersion, _newVersion, tx) {
       // 初始化当前格式需要的存储与索引，不迁移旧消息。
-      for (const name of ['sessions', 'files', 'sessionsStaging', 'filesStaging'] as const) {
+      const keyPaths = {
+        sessions: 'id',
+        files: 'id',
+        sessionsStaging: 'id',
+        filesStaging: 'id',
+        memoryFiles: 'path',
+        worldEntries: 'id',
+        compactionCheckpoints: 'id',
+        syncMeta: 'key',
+      } as const
+      for (const name of Object.keys(keyPaths) as (keyof typeof keyPaths)[]) {
         if (!db.objectStoreNames.contains(name)) {
-          db.createObjectStore(name, { keyPath: 'id' })
+          db.createObjectStore(name, { keyPath: keyPaths[name] })
         }
+      }
+      const checkpoints = tx.objectStore('compactionCheckpoints')
+      if (!checkpoints.indexNames.contains('sessionId')) {
+        checkpoints.createIndex('sessionId', 'sessionId', { unique: false })
       }
       const summaries = db.objectStoreNames.contains('sessionSummaries')
         ? tx.objectStore('sessionSummaries')
@@ -270,3 +292,40 @@ export const reportStorageError = (action: string) => (error: unknown) => {
   // eslint-disable-next-line no-console
   console.error(`[storage] ${action} failed`, error)
 }
+
+// ---------- 记忆 / 世界书 / 压缩检查点 / 同步元数据（v12 新增存储） ----------
+
+export const readStore = async <T>(store: 'memoryFiles' | 'worldEntries' | 'compactionCheckpoints' | 'syncMeta'): Promise<T[]> =>
+  (await (await getDB()).getAll(store)) as T[]
+
+export const writeStore = async <T extends { path?: string; id?: string; key?: string }>(
+  store: 'memoryFiles' | 'worldEntries' | 'compactionCheckpoints' | 'syncMeta',
+  values: T[]
+): Promise<void> => {
+  const tx = (await getDB()).transaction(store, 'readwrite')
+  await Promise.all([
+    (async () => {
+      try {
+        await tx.store.clear()
+        for (const value of values) {
+          await tx.store.put(value as never)
+        }
+      } catch (error) {
+        abortTransaction(tx)
+        throw error
+      }
+    })(),
+    tx.done,
+  ])
+}
+
+export const deleteFromStore = async (
+  store: 'memoryFiles' | 'worldEntries' | 'compactionCheckpoints' | 'syncMeta',
+  key: string
+): Promise<void> => {
+  const tx = (await getDB()).transaction(store, 'readwrite')
+  await Promise.all([tx.store.delete(key as never), tx.done])
+}
+
+export const getCheckpointsBySession = async (sessionId: string): Promise<unknown[]> =>
+  (await (await getDB()).getAllFromIndex('compactionCheckpoints', 'sessionId', sessionId)) as unknown[]

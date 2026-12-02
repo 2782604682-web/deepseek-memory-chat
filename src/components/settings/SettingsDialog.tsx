@@ -35,6 +35,10 @@ import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
 import { ApiKeyConfirm, ApiKeyField, useApiKeyEditor } from './ApiKeyField.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
+import { MemoryPanel } from './MemoryPanel.js'
+import { ContextPanel } from './ContextPanel.js'
+import { AgentPanel } from './AgentPanel.js'
+import { AccountPanel } from './AccountPanel.js'
 import styles from './Settings.module.css'
 
 /**
@@ -54,6 +58,10 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
     icon: <IconSettingsOutline16 />,
   },
   { value: 'data', label: 'settingDialogAsideDataOptionLabel', icon: <IconDataOutline16 /> },
+  { value: 'memory', label: 'settingDialogAsideMemoryOptionLabel', icon: <IconSettingsOutline16 /> },
+  { value: 'context', label: 'settingDialogAsideContextOptionLabel', icon: <IconDataOutline16 /> },
+  { value: 'agent', label: 'settingDialogAsideAgentOptionLabel', icon: <IconSettingsOutline16 /> },
+  { value: 'account', label: 'settingDialogAsideAccountOptionLabel', icon: <IconSettingsOutline16 /> },
 ]
 
 const SettingsContent = ({
@@ -107,6 +115,14 @@ const SettingsContent = ({
               <TtsVoiceSetting />
               <LocationSetting />
             </>
+          ) : section === 'memory' ? (
+            <MemoryPanel />
+          ) : section === 'context' ? (
+            <ContextPanel />
+          ) : section === 'agent' ? (
+            <AgentPanel />
+          ) : section === 'account' ? (
+            <AccountPanel />
           ) : (
             <>
               <ApiKeyField editor={apiKeyEditor} />

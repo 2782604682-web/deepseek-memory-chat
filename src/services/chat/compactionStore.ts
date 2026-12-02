@@ -1,0 +1,74 @@
+import { create } from 'zustand'
+import type { CompactionCheckpoint } from './compaction.js'
+import * as db from './db.js'
+
+/**
+ * 压缩检查点的存储。按 sessionId 索引；一个会话可以有多个历史 checkpoint，
+ * 请求投影时只取「锚点仍在当前分支上」的最新一个。
+ */
+
+type CheckpointState = { checkpoints: CompactionCheckpoint[]; loaded: boolean }
+
+export const useCheckpoints = create<CheckpointState>(() => ({ checkpoints: [], loaded: false }))
+
+const persistAll = async (checkpoints: CompactionCheckpoint[]) => {
+  useCheckpoints.setState({ checkpoints, loaded: true })
+  try {
+    await db.writeStore('compactionCheckpoints', checkpoints)
+  } catch (error) {
+    db.reportStorageError('save checkpoints')(error)
+  }
+}
+
+export const loadCheckpoints = async (): Promise<void> => {
+  const stored = await db.readStore<CompactionCheckpoint>('compactionCheckpoints')
+  await persistAll(stored.filter((item) => typeof item?.id === 'string' && typeof item?.sessionId === 'string'))
+}
+
+const list = async (): Promise<CompactionCheckpoint[]> => {
+  if (!useCheckpoints.getState().loaded) {
+    await loadCheckpoints()
+  }
+  return useCheckpoints.getState().checkpoints
+}
+
+/** 某个会话最新的 checkpoint（按 createdAt 倒序取第一个） */
+export const getLatestCheckpoint = async (sessionId: string): Promise<CompactionCheckpoint | undefined> => {
+  const all = (await list()).filter((item) => item.sessionId === sessionId)
+  return all.sort((a, b) => b.createdAt - a.createdAt)[0]
+}
+
+export const saveCheckpoint = async (checkpoint: CompactionCheckpoint): Promise<void> => {
+  const others = (await list()).filter((item) => item.id !== checkpoint.id)
+  await persistAll([...others, checkpoint])
+  const { pushCompaction } = await import('../cloud/sync.js')
+  void pushCompaction(checkpoint)
+}
+
+export const deleteCheckpoints = async (sessionId: string): Promise<void> => {
+  const removed = (await list()).filter((item) => item.sessionId === sessionId)
+  await persistAll((await list()).filter((item) => item.sessionId !== sessionId))
+  const { pushCompactionDelete } = await import('../cloud/sync.js')
+  for (const item of removed) {
+    void pushCompactionDelete(item.id)
+  }
+}
+
+export const mergeCheckpoints = async (remote: CompactionCheckpoint[]): Promise<void> => {
+  const local = await list()
+  const byId = new Map(local.map((item) => [item.id, item]))
+  let changed = false
+  for (const item of remote) {
+    if (typeof item?.id !== 'string') {
+      continue
+    }
+    const existing = byId.get(item.id)
+    if (!existing || (item.revision ?? 0) > existing.revision) {
+      byId.set(item.id, item)
+      changed = true
+    }
+  }
+  if (changed) {
+    await persistAll([...byId.values()])
+  }
+}

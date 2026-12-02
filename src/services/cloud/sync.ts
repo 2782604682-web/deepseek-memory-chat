@@ -1,0 +1,317 @@
+import { create } from 'zustand'
+import { cloud, type CloudMemoryRow } from './client.js'
+import { useAuth } from './auth.js'
+import type { MemoryFile } from '../chat/memory.js'
+import type { WorldEntry } from '../chat/worldBook.js'
+import type { CompactionCheckpoint } from '../chat/compaction.js'
+import type { Session } from '../chat/types.js'
+
+/**
+ * 同步引擎：本地 IndexedDB（一级缓存，离线可用）↔ 云数据库（真源）。
+ * 冲突策略：会话按 updatedAt 取新；记忆/世界书/checkpoint 按 revision 取新。
+ * 删除用 tombstone（sessions.deleted=true）。同一时间只跑一次同步。
+ */
+
+type SyncState = {
+  /** 登录且完成过至少一次拉取 */
+  active: boolean
+  running: boolean
+  lastSyncAt: number | null
+  error: string | null
+  /** 待上传的会话 id */
+  pending: Set<string>
+}
+
+export const useSync = create<SyncState>(() => ({
+  active: false,
+  running: false,
+  lastSyncAt: null,
+  error: null,
+  pending: new Set(),
+}))
+
+let pushTimer: ReturnType<typeof setTimeout> | null = null
+
+const setError = (error: unknown) =>
+  useSync.setState({ error: error instanceof Error ? error.message : String(error) })
+
+const toEpoch = (value: string | number): number =>
+  typeof value === 'number' ? value : new Date(value).getTime() || 0
+
+/** 标记会话为脏，防抖后推送 */
+export const markDirty = (sessionId: string) => {
+  useSync.setState((state) => {
+    const pending = new Set(state.pending)
+    pending.add(sessionId)
+    return { pending }
+  })
+  if (useSync.getState().active) {
+    if (pushTimer) {
+      clearTimeout(pushTimer)
+    }
+    pushTimer = setTimeout(() => void pushPending(), 1500)
+  }
+}
+
+// ---------- 会话 ----------
+
+const pullSessions = async (): Promise<void> => {
+  const { data, error } = await cloud.database
+    .from('sessions')
+    .select('id, title, created_at, updated_at, data, revision, deleted')
+    .order('updated_at', { ascending: false })
+    .limit(500)
+  if (error) {
+    throw error
+  }
+  const db = await import('../chat/db.js')
+  const store = await import('../chat/store.js')
+  for (const row of data ?? []) {
+    const local = await db.loadSession(row.id)
+    const remoteUpdated = toEpoch(row.updated_at)
+    if (row.deleted) {
+      if (local && local.updatedAt <= remoteUpdated) {
+        await db.deleteSession(row.id)
+        store.useChatStore.setState((state) => ({
+          sessions: state.sessions.filter((s) => s.id !== row.id),
+          sessionCache: Object.fromEntries(Object.entries(state.sessionCache).filter(([key]) => key !== row.id)),
+          activeId: state.activeId === row.id ? null : state.activeId,
+        }))
+      }
+      continue
+    }
+    if (local && remoteUpdated <= local.updatedAt + 50) {
+      continue
+    }
+    const payload = row.data as Partial<Session> | null
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.messages)) {
+      continue
+    }
+    const session: Session = {
+      id: row.id,
+      title: row.title,
+      createdAt: toEpoch(row.created_at),
+      updatedAt: remoteUpdated,
+      messages: payload.messages,
+      rootMessageId: payload.rootMessageId,
+    }
+    await db.saveSession(session)
+    store.useChatStore.setState((state) => {
+      const exists = state.sessions.some((s) => s.id === row.id)
+      const summary = { id: session.id, title: session.title, createdAt: session.createdAt, updatedAt: session.updatedAt }
+      return {
+        sessions: exists
+          ? state.sessions.map((s) => (s.id === row.id ? summary : s))
+          : [...state.sessions, summary].sort((a, b) => b.updatedAt - a.updatedAt),
+        // 已打开的会话同时刷新缓存
+        sessionCache: Object.hasOwn(state.sessionCache, row.id)
+          ? { ...state.sessionCache, [row.id]: session }
+          : state.sessionCache,
+      }
+    })
+  }
+}
+
+const pushSession = async (sessionId: string): Promise<void> => {
+  const db = await import('../chat/db.js')
+  const store = await import('../chat/store.js')
+  const session = await db.loadSession(sessionId)
+  const inList = store.useChatStore.getState().sessions.some((s) => s.id === sessionId)
+  const { error } = await cloud.database.from('sessions').upsert(
+    {
+      id: sessionId,
+      title: session && inList ? session.title : '',
+      created_at: session ? new Date(session.createdAt).toISOString() : new Date().toISOString(),
+      updated_at: new Date(inList && session ? session.updatedAt : Date.now()).toISOString(),
+      data: inList && session ? (session as unknown as Record<string, unknown>) : {},
+      revision: 1,
+      deleted: !(inList && session),
+    } as never,
+    { onConflict: 'id' }
+  )
+  if (error) {
+    throw error
+  }
+}
+
+/** 推送所有待同步的会话 */
+export const pushPending = async (): Promise<void> => {
+  const state = useSync.getState()
+  if (!state.active || state.running || state.pending.size === 0) {
+    return
+  }
+  useSync.setState({ running: true, error: null })
+  const ids = [...state.pending]
+  try {
+    for (const id of ids) {
+      await pushSession(id)
+      useSync.setState((s) => {
+        const pending = new Set(s.pending)
+        pending.delete(id)
+        return { pending }
+      })
+    }
+    useSync.setState({ lastSyncAt: Date.now() })
+  } catch (error) {
+    setError(error)
+  } finally {
+    useSync.setState({ running: false })
+  }
+}
+
+// ---------- 记忆 / 世界书 / checkpoint ----------
+
+const fromCloudMemory = (row: CloudMemoryRow): MemoryFile => ({
+  path: row.path,
+  content: row.content,
+  scope: row.scope,
+  sessionId: row.session_id ?? undefined,
+  pinned: row.pinned,
+  keywords: row.keywords ?? [],
+  enabled: row.enabled,
+  createdAt: 0,
+  updatedAt: row.updated_at,
+  revision: row.revision,
+})
+
+const pullMemory = async (): Promise<void> => {
+  const { data, error } = await cloud.database.from('memory_files').select('*')
+  if (error) {
+    throw error
+  }
+  const { mergeMemoryFiles } = await import('../chat/memoryStore.js')
+  await mergeMemoryFiles((data ?? []).map(fromCloudMemory))
+}
+
+const pullWorld = async (): Promise<void> => {
+  const { data, error } = await cloud.database.from('world_entries').select('*')
+  if (error) {
+    throw error
+  }
+  const { mergeWorldEntries } = await import('../chat/worldStore.js')
+  await mergeWorldEntries((data ?? []).map((row) => row.entry as WorldEntry))
+}
+
+const pullCompaction = async (): Promise<void> => {
+  const { data, error } = await cloud.database.from('compaction_checkpoints').select('*')
+  if (error) {
+    throw error
+  }
+  const { mergeCheckpoints } = await import('../chat/compactionStore.js')
+  await mergeCheckpoints((data ?? []).map((row) => row.checkpoint as CompactionCheckpoint))
+}
+
+/** 登录后的首次同步：拉云端 → 推本地脏数据 */
+export const fullSync = async (): Promise<void> => {
+  if (!useAuth.getState().user) {
+    return
+  }
+  useSync.setState({ running: true, error: null, active: true })
+  try {
+    await pullMemory()
+    await pullWorld()
+    await pullCompaction()
+    await pullSessions()
+    await pushPending()
+    useSync.setState({ lastSyncAt: Date.now() })
+  } catch (error) {
+    setError(error)
+  } finally {
+    useSync.setState({ running: false })
+  }
+}
+
+/** 登出后停止同步 */
+export const deactivateSync = () => {
+  useSync.setState({ active: false, pending: new Set(), lastSyncAt: null, error: null })
+}
+
+export const pushMemory = async (file: MemoryFile): Promise<void> => {
+  if (!useAuth.getState().user) {
+    return
+  }
+  const { error } = await cloud.database.from('memory_files').upsert(
+    {
+      path: file.path,
+      content: file.content,
+      scope: file.scope,
+      session_id: file.sessionId ?? null,
+      pinned: file.pinned,
+      keywords: file.keywords,
+      enabled: file.enabled,
+      updated_at: file.updatedAt,
+      revision: file.revision,
+    } as never,
+    { onConflict: 'path' }
+  )
+  if (error) {
+    setError(error)
+  }
+}
+
+export const pushMemoryDelete = async (path: string): Promise<void> => {
+  if (!useAuth.getState().user) {
+    return
+  }
+  const { error } = await cloud.database.from('memory_files').delete().eq('path', path)
+  if (error) {
+    setError(error)
+  }
+}
+
+export const pushWorld = async (entry: WorldEntry): Promise<void> => {
+  if (!useAuth.getState().user) {
+    return
+  }
+  const { error } = await cloud.database.from('world_entries').upsert(
+    {
+      id: entry.id,
+      entry: entry as unknown as Record<string, unknown>,
+      updated_at: entry.updatedAt,
+      revision: entry.revision,
+    } as never,
+    { onConflict: 'id' }
+  )
+  if (error) {
+    setError(error)
+  }
+}
+
+export const pushWorldDelete = async (id: string): Promise<void> => {
+  if (!useAuth.getState().user) {
+    return
+  }
+  const { error } = await cloud.database.from('world_entries').delete().eq('id', id)
+  if (error) {
+    setError(error)
+  }
+}
+
+export const pushCompaction = async (checkpoint: CompactionCheckpoint): Promise<void> => {
+  if (!useAuth.getState().user) {
+    return
+  }
+  const { error } = await cloud.database.from('compaction_checkpoints').upsert(
+    {
+      id: checkpoint.id,
+      session_id: checkpoint.sessionId,
+      checkpoint: checkpoint as unknown as Record<string, unknown>,
+      revision: checkpoint.revision,
+    } as never,
+    { onConflict: 'id' }
+  )
+  if (error) {
+    setError(error)
+  }
+}
+
+export const pushCompactionDelete = async (id: string): Promise<void> => {
+  if (!useAuth.getState().user) {
+    return
+  }
+  const { error } = await cloud.database.from('compaction_checkpoints').delete().eq('id', id)
+  if (error) {
+    setError(error)
+  }
+}
+

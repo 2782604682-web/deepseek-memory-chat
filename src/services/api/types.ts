@@ -121,6 +121,32 @@ export type ServerToolBlock =
 /** 用于识别客户端工具调用的内容块类型 */
 export type ToolUseBlock = { type: 'tool_use'; id: string; name: string; input: unknown }
 
+/** 客户端工具（Anthropic 标准格式）：名称、描述、JSON Schema */
+export type ClientToolDefinition = {
+  name: string
+  description: string
+  input_schema: Record<string, unknown>
+}
+
+/** 客户端工具的调用块（流式 input_json_delta 累积后保存） */
+export type ClientToolUseBlock = { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
+
+/** 客户端工具的结果块：回传给模型 */
+export type ClientToolResultBlock = {
+  type: 'tool_result'
+  tool_use_id: string
+  content: string
+  is_error?: boolean
+}
+
+/** 本地保存的客户端工具往返：一次调用 + 对应结果 + 耗时，便于 UI 展示与请求回传 */
+export type ClientToolRound = {
+  call: ClientToolUseBlock
+  result: ClientToolResultBlock
+  startedAt?: number
+  endedAt?: number
+}
+
 // ---------- 请求 ----------
 
 export type TextBlockParam = { type: 'text'; text: string }
@@ -152,12 +178,13 @@ export type AssistantBlockParam =
   | ServerToolUseBlockParam
   | WebSearchToolResultBlockParam
   | WebFetchToolResultBlockParam
+  | ClientToolUseBlock
 
 /** 末尾 assistant 自动触发继续生成，无需 prefix 字段 */
 export type MessageParam =
   /** Chat Engine 扩展角色，位于对应 user 前；需服务端支持 latest_reminder。 */
   | { role: 'latest_reminder'; content: string }
-  | { role: 'user'; content: string | (FileBlockParam | TextBlockParam)[] }
+  | { role: 'user'; content: string | (FileBlockParam | TextBlockParam | ClientToolResultBlock)[] }
   | { role: 'assistant'; content: AssistantBlockParam[] }
 
 /** 开启联网搜索与边想边搜 */
@@ -177,9 +204,11 @@ export type CreateMessageRequest = {
   system: string
   messages: MessageParam[]
   thinking: { type: 'enabled' | 'disabled' }
-  tools: (DeepseekWebSearchTool | DeepseekReadUrlTool)[]
+  tools: (DeepseekWebSearchTool | DeepseekReadUrlTool | ClientToolDefinition)[]
   safety_check: { level: 'high' }
   title?: { enabled: boolean }
+  /** Agent 模式下强制模型至少考虑工具；否则由模型自行决定 */
+  tool_choice?: { type: 'auto' | 'any' | 'tool'; name?: string }
 }
 
 // ---------- 响应：流式事件 ----------

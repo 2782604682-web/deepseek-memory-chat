@@ -2,6 +2,7 @@ import type { TranslationMessage } from '../../i18n/index.js'
 import type { ApiErrorKind } from '../api/client.js'
 import type {
   ChatModel,
+  ClientToolRound,
   MessageUsage,
   ServerToolBlock,
   StopDetails,
@@ -64,8 +65,20 @@ export type TextPart = {
   isTemplate?: boolean
 }
 
-/** 服务端工具调用与结果块按协议原样保存；历史请求只回传 read_link 调用与结果 */
-export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
+/** 客户端工具的流式调用块：input_json_delta 累积到 rawInput，content_block_stop 时解析为 input */
+export type ClientToolPart = {
+  type: 'tool_use'
+  id: string
+  name: string
+  input: Record<string, unknown>
+  /** 流式期间尚未解析完的 JSON 片段 */
+  rawInput?: string
+  startedAt?: number
+  endedAt?: number
+}
+
+/** 服务端工具调用与结果块按协议原样保存；历史请求只回传 read_link 调用与结果。客户端 tool_use 块由 Agent 运行器单独处理 */
+export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock | ClientToolPart
 
 /**
  * pending：已发出请求，还没收到事件；streaming：正在接收；
@@ -94,6 +107,10 @@ export type AssistantMessage = MessageBranch & {
   stopDetails?: StopDetails
   /** 最近一次请求的用量，续写后更新 */
   usage?: MessageUsage
+  /** Agent 模式下的客户端工具往返（调用 + 结果），按执行顺序 */
+  tools?: ClientToolRound[]
+  /** 本轮上下文管道的透明信息：发送了多少、压缩了多少、注入了哪些记忆 */
+  trace?: import('./contextPipeline.js').PipelineTrace
   error?: {
     /** upload：发送前补传附件失败，请求没有发出 */
     kind: ApiErrorKind | 'upload'

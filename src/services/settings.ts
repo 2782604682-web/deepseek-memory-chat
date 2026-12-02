@@ -17,6 +17,31 @@ type Settings = {
   thinking: boolean
   search: boolean
   siderCollapsed: boolean
+  // ---- 记忆 / 上下文 / Agent（第二阶段新增，全部有默认值，老数据不受影响） ----
+  /** 启用长期记忆注入 */
+  memoryEnabled: boolean
+  /** 启用世界书 */
+  worldEnabled: boolean
+  /** 记忆 + 世界书的注入预算（token） */
+  memoryBudget: number
+  /** 关键词命中的最大记忆文件数 */
+  memoryMaxKeywordHits: number
+  /** 上下文预算 */
+  contextBudgetEnabled: boolean
+  maxHistoryTokens: number
+  keepRecentRounds: number
+  /** 自动压缩 */
+  autoCompact: boolean
+  compactThresholdTokens: number
+  compactKeepRecentRounds: number
+  /** Agent 模式：允许模型调用客户端工具 */
+  agentEnabled: boolean
+  /** 允许调用的工具名；空数组 = 全部 */
+  agentTools: string[]
+  /** 单次回复的最大工具循环轮数 */
+  agentMaxSteps: number
+  /** 云同步 */
+  cloudSyncEnabled: boolean
 }
 
 const KEYS = {
@@ -28,7 +53,79 @@ const KEYS = {
   thinking: 'chat-demo:thinking',
   search: 'chat-demo:search',
   siderCollapsed: 'chat-demo:sider-collapsed',
+  memory: 'chat-demo:memory-settings',
 } as const
+
+/** 记忆/上下文/Agent 设置的字段与默认值 */
+type MemorySettings = {
+  memoryEnabled: boolean
+  worldEnabled: boolean
+  memoryBudget: number
+  memoryMaxKeywordHits: number
+  contextBudgetEnabled: boolean
+  maxHistoryTokens: number
+  keepRecentRounds: number
+  autoCompact: boolean
+  compactThresholdTokens: number
+  compactKeepRecentRounds: number
+  agentEnabled: boolean
+  agentTools: string[]
+  agentMaxSteps: number
+  cloudSyncEnabled: boolean
+}
+
+export const DEFAULT_MEMORY_SETTINGS: MemorySettings = {
+  memoryEnabled: true,
+  worldEnabled: true,
+  memoryBudget: 4_000,
+  memoryMaxKeywordHits: 4,
+  contextBudgetEnabled: true,
+  maxHistoryTokens: 48_000,
+  keepRecentRounds: 2,
+  autoCompact: true,
+  compactThresholdTokens: 32_000,
+  compactKeepRecentRounds: 4,
+  agentEnabled: true,
+  agentTools: [],
+  agentMaxSteps: 8,
+  cloudSyncEnabled: true,
+}
+
+const readMemorySettings = (): MemorySettings => {
+  try {
+    const parsed = JSON.parse(read(KEYS.memory) ?? 'null') as Partial<MemorySettings> | null
+    return { ...DEFAULT_MEMORY_SETTINGS, ...(parsed ?? {}) }
+  } catch {
+    return { ...DEFAULT_MEMORY_SETTINGS }
+  }
+}
+
+const writeMemorySettings = () => {
+  const state = useSettings.getState()
+  const snapshot: MemorySettings = {
+    memoryEnabled: state.memoryEnabled,
+    worldEnabled: state.worldEnabled,
+    memoryBudget: state.memoryBudget,
+    memoryMaxKeywordHits: state.memoryMaxKeywordHits,
+    contextBudgetEnabled: state.contextBudgetEnabled,
+    maxHistoryTokens: state.maxHistoryTokens,
+    keepRecentRounds: state.keepRecentRounds,
+    autoCompact: state.autoCompact,
+    compactThresholdTokens: state.compactThresholdTokens,
+    compactKeepRecentRounds: state.compactKeepRecentRounds,
+    agentEnabled: state.agentEnabled,
+    agentTools: state.agentTools,
+    agentMaxSteps: state.agentMaxSteps,
+    cloudSyncEnabled: state.cloudSyncEnabled,
+  }
+  write(KEYS.memory, JSON.stringify(snapshot))
+}
+
+/** 更新任意记忆/上下文/Agent 设置 */
+export const setMemorySetting = <K extends keyof MemorySettings>(key: K, value: MemorySettings[K]) => {
+  useSettings.setState({ [key]: value } as Partial<Settings>)
+  writeMemorySettings()
+}
 
 const read = (key: string) => {
   try {
@@ -96,6 +193,7 @@ export const useSettings = create<Settings>(() => ({
   thinking: read(KEYS.thinking) === 'true',
   search: read(KEYS.search) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
+  ...readMemorySettings(),
 }))
 
 export const setLocale = (locale: Locale) => {

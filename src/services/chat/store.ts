@@ -2,7 +2,8 @@ import { create } from 'zustand'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
 import { ApiError, streamMessage } from '../api/client.js'
-import type { ChatModel, CreateMessageRequest } from '../api/types.js'
+import type { ChatModel, CreateMessageRequest, MessageStreamEvent } from '../api/types.js'
+import type { ToolContext } from './tools.js'
 import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
 import {
   cancelUpload,
@@ -23,12 +24,24 @@ import {
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
 import {
-  applyEvent,
   canContinueReply,
   getContextRounds,
   settleReply,
-  toRequestMessages,
 } from './reply.js'
+import { buildContext } from './contextPipeline.js'
+import { runAgent } from './agent.js'
+import { COMPACTION_PROMPT, planCompaction, toTranscript, type CompactionCheckpoint } from './compaction.js'
+import { getLatestCheckpoint, saveCheckpoint, deleteCheckpoints } from './compactionStore.js'
+import { estimateLocalMessageTokens } from './contextBudget.js'
+import {
+  appendMemoryFile,
+  deleteMemoryFile,
+  listMemoryFiles,
+  readMemoryFile,
+  strReplaceMemoryFile,
+  writeMemoryFile,
+} from './memoryStore.js'
+import { markDirty } from '../cloud/sync.js'
 import {
   toSessionSummary,
   type AssistantMessage,
@@ -41,8 +54,6 @@ import {
 
 /** deepseek-flash 同时支持深度思考与图片输入 */
 const MODEL: ChatModel = 'deepseek-flash'
-/** 所有生成请求统一携带的助手身份说明 */
-const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
 /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
 const SESSION_CACHE_LIMIT = 5
 /** 安全审核固定开启，所有请求都走扩展模式 */
@@ -192,6 +203,10 @@ const persist = (sessionId: string) => {
     unsavedSessions.add(sessionId)
     if (deletingSessions.has(sessionId)) {
       return
+    }
+    // 云同步：每次落盘都标记为脏，由 sync 引擎防抖推送
+    if (useSettings.getState().cloudSyncEnabled) {
+      markDirty(sessionId)
     }
     const epoch = historyEpoch
     const files = pendingFiles.get(sessionId)
@@ -516,6 +531,11 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     unsavedSessions.delete(id)
     pendingFiles.delete(id)
     clearDraft(id)
+    // 云同步：删除也推到云端（tombstone），并清掉该会话的压缩检查点
+    if (useSettings.getState().cloudSyncEnabled) {
+      markDirty(id)
+      void deleteCheckpoints(id).catch(() => null)
+    }
     set((state) => ({
       sessions: state.sessions.filter((session) => session.id !== id),
       sessionCache: Object.fromEntries(
@@ -979,8 +999,106 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
     signal.addEventListener('abort', onAbort, { once: true })
   })
 
+/** 记忆工具的上下文：把 memoryStore 的操作包成 tools.ts 需要的形状 */
+const createToolContext = (sessionId: string, signal: AbortSignal, history: () => Message[]): ToolContext => ({
+  sessionId,
+  signal,
+  history,
+  memory: {
+    list: listMemoryFiles,
+    read: readMemoryFile,
+    write: async (path, content, options) => {
+      await writeMemoryFile(path, content, { ...options, source: { sessionId } })
+    },
+    append: async (path, content) => {
+      await appendMemoryFile(path, content, { source: { sessionId } })
+    },
+    strReplace: (path, oldText, newText) => strReplaceMemoryFile(path, oldText, newText).then(() => undefined),
+    remove: (path) => deleteMemoryFile(path),
+  },
+})
+
 /**
- * 请求并消费流：先补齐附件的 serverId，再发请求；流式增量按动画帧刷新内存，完成、失败或停止后落盘。
+ * 自动压缩：当历史估算 token 超过阈值时，在发送前生成 checkpoint。
+ * 失败不阻塞发送（保留原文）；同一会话同时只压缩一次。
+ */
+const compacting = new Set<string>()
+export const compactSession = async (
+  sessionId: string,
+  history: Message[],
+  apiKey: string,
+  signal?: AbortSignal,
+  force = false
+): Promise<CompactionCheckpoint | null> => {
+  const settings = useSettings.getState()
+  if (!force && !settings.autoCompact) {
+    return null
+  }
+  if (compacting.has(sessionId)) {
+    return null
+  }
+  const previous = await getLatestCheckpoint(sessionId)
+  const anchorOnPath = !previous || history.some((message) => message.id === previous.afterMessageId)
+  const plan = planCompaction(history, anchorOnPath ? previous : undefined, {
+    autoCompact: true,
+    thresholdTokens: settings.compactThresholdTokens,
+    keepRecentRounds: settings.compactKeepRecentRounds,
+  })
+  if (!plan) {
+    return null
+  }
+  const tokens = plan.rounds.reduce(
+    (sum, [user, reply]) => sum + estimateLocalMessageTokens(user) + estimateLocalMessageTokens(reply),
+    0
+  )
+  if (!force && tokens < settings.compactThresholdTokens) {
+    return null
+  }
+  compacting.add(sessionId)
+  try {
+    const transcript = toTranscript(plan.rounds)
+    const prompt = plan.inheritedSummary
+      ? `Here is the summary of the earlier part of the conversation:\n\n${plan.inheritedSummary}\n\nNow extend it with the following later messages. Output the complete updated summary (old + new), same format.\n\n${transcript}`
+      : transcript
+    let summary = ''
+    const events = streamMessage(apiKey, {
+      model: MODEL,
+      system: COMPACTION_PROMPT,
+      messages: [{ role: 'user', content: prompt }],
+      thinking: { type: 'disabled' },
+      tools: [],
+      safety_check: SAFETY_CHECK,
+    }, signal ?? new AbortController().signal)
+    for await (const event of events) {
+      if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+        summary += event.delta.text
+      }
+    }
+    summary = summary.trim()
+    if (!summary) {
+      return null
+    }
+    const checkpoint: CompactionCheckpoint = {
+      id: createId(),
+      sessionId,
+      afterMessageId: plan.afterMessageId,
+      coveredIds: plan.coveredIds,
+      summary,
+      model: MODEL,
+      coveredTokens: tokens,
+      createdAt: Date.now(),
+      revision: (previous?.revision ?? 0) + 1,
+    }
+    await saveCheckpoint(checkpoint)
+    return checkpoint
+  } finally {
+    compacting.delete(sessionId)
+  }
+}
+
+/**
+ * 请求并消费流：先补齐附件的 serverId，再用上下文管道构建请求（压缩投影 → 预算 → 记忆注入），
+ * Agent 模式下走客户端工具循环；完成、失败或停止后落盘。
  * 补传失败时回复记为 upload 错误，可重试。
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
@@ -1014,28 +1132,40 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         reply = { ...reply, latestReminder }
         updateReply(sessionId, reply)
         persist(sessionId)
-        const messages = toRequestMessages(
-          prepared.history,
-          prepared.question,
-          prepared.prefix,
-          initial.thinking ?? false,
-          latestReminder
-        )
-        const events = streamMessage(
-          useSettings.getState().apiKey ?? '',
-          {
-            model: initial.model ?? MODEL,
-            system: SYSTEM_PROMPT,
-            messages,
-            thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
-            safety_check: SAFETY_CHECK,
-            tools: serverTools(initial.search ?? false),
-            ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
-          },
-          controller.signal
-        )
-        const blockIndexes = new Map<number, number>()
-        for await (const event of events) {
+        const apiKey = useSettings.getState().apiKey ?? ''
+        // 自动压缩（不阻塞发送；失败保留原文）
+        const settings = useSettings.getState()
+        if (settings.autoCompact) {
+          void compactSession(sessionId, prepared.history, apiKey, controller.signal).catch(() => null)
+        }
+        const context = await buildContext({
+          history: prepared.history,
+          question: prepared.question,
+          prefix: prepared.prefix,
+          thinking: initial.thinking ?? false,
+          latestReminder,
+          sessionId,
+        })
+        reply = { ...reply, trace: context.trace }
+        updateReply(sessionId, reply)
+        const baseRequest = {
+          model: initial.model ?? MODEL,
+          system: context.system,
+          thinking: { type: (initial.thinking ?? false) ? ('enabled' as const) : ('disabled' as const) },
+          safety_check: SAFETY_CHECK,
+          ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
+        }
+        const serverToolsList = serverTools(initial.search ?? false)
+        const onReply = (next: AssistantMessage) => {
+          reply = next
+          if (document.visibilityState === 'hidden') {
+            flush()
+          } else {
+            frame ||= requestAnimationFrame(flush)
+          }
+        }
+        // 标题与会话内容无关的副作用仍由 store 处理，Agent 循环只负责内容
+        const onEvent = (event: MessageStreamEvent) => {
           receivedContent ||= event.type === 'content_block_start'
           if (
             event.type === 'message_delta' &&
@@ -1049,14 +1179,26 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
             titleRequests.delete(controller)
           }
-          reply = applyEvent(reply, event, Date.now(), blockIndexes)
-          if (document.visibilityState === 'hidden') {
-            flush()
-          } else {
-            frame ||= requestAnimationFrame(flush)
-          }
         }
-        reply = settleReply(reply, 'done', Date.now())
+        const toolContext = createToolContext(sessionId, controller.signal, () => {
+          const current = getSession(sessionId)
+          return current ? getVisibleMessages(current) : prepared.history
+        })
+        const result = await runAgent({
+          apiKey,
+          request: baseRequest,
+          serverTools: serverToolsList,
+          messages: context.messages,
+          signal: controller.signal,
+          initial: reply,
+          toolContext,
+          onReply,
+          onEvent,
+          clientTools: settings.agentEnabled,
+        })
+        reply = result.error
+          ? settleReply(result.reply, 'error', Date.now(), result.error)
+          : result.reply
         break
       } catch (error) {
         if (controller.signal.aborted) {

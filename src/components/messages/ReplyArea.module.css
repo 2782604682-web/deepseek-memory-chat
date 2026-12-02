@@ -314,3 +314,84 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---- 客户端工具调用（Agent 模式） ---- */
+
+.clientToolHead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  &:disabled {
+    cursor: default;
+  }
+}
+
+.clientToolArg {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--dsw-font-markdown-code);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.clientToolState {
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-caption);
+}
+
+.clientToolStateFailed {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.clientToolTime {
+  flex-shrink: 0;
+  font-variant: tabular-nums;
+  color: var(--dsw-alias-label-caption);
+}
+
+.clientToolOutput {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 220px;
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 8px;
+  font: var(--dsw-font-markdown-code-block);
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-markdown-code-block);
+}
+
+.clientToolError {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* ---- 本轮上下文透明信息 ---- */
+
+.contextNotice {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-caption);
+  cursor: default;
+
+  svg {
+    flex-shrink: 0;
+    width: 12px;
+    height: 12px;
+  }
+}

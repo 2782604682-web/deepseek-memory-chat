@@ -1,5 +1,6 @@
 import type {
   AssistantBlockParam,
+  ClientToolResultBlock,
   FileBlockParam,
   MessageParam,
   MessageStreamEvent,
@@ -46,6 +47,9 @@ const toReplyBlock = (block: OutputBlockStart, now: number): ReplyBlock | null =
     case 'web_search_tool_result':
     case 'web_fetch_tool_result':
       return block
+    case 'tool_use':
+      // 客户端工具：流式期间 input 为空对象，由 input_json_delta 累积 rawInput
+      return { type: 'tool_use', id: block.id, name: block.name, input: {}, rawInput: '', startedAt: now }
     default:
       return null
   }
@@ -84,11 +88,14 @@ export const applyEvent = (
       blockIndexes.delete(event.index)
       const block = toReplyBlock(event.content_block, now)
       if (!block) {
-        // 客户端工具内容不保存；未完成的工具往返也不能作为续写前缀。
+        // 未识别的客户端工具内容不保存；未完成的工具往返也不能作为续写前缀。
         return event.content_block.type === 'tool_use' ? { ...next, prefix: false } : next
       }
       blockIndexes.set(event.index, next.blocks.length)
-      return { ...next, blocks: [...next.blocks, block] }
+      // 客户端工具块一旦出现，本轮回复就不能作为续写前缀（结构上必须跟 tool_result）
+      return event.content_block.type === 'tool_use'
+        ? { ...next, prefix: false, blocks: [...next.blocks, block] }
+        : { ...next, blocks: [...next.blocks, block] }
     }
     case 'content_block_delta': {
       const index = blockIndexes.get(event.index)
@@ -109,6 +116,9 @@ export const applyEvent = (
         if (block.type === 'text' && delta.type === 'citations_delta') {
           return { ...block, citations: [...(block.citations ?? []), delta.citation] }
         }
+        if (block.type === 'tool_use' && delta.type === 'input_json_delta') {
+          return { ...block, rawInput: (block.rawInput ?? '') + delta.partial_json }
+        }
         return block
       })
     }
@@ -118,11 +128,24 @@ export const applyEvent = (
         return next
       }
       blockIndexes.delete(event.index)
-      return updateBlock(next, index, (block) =>
-        block.type === 'thinking' && block.startedAt !== undefined && block.endedAt === undefined
-          ? { ...block, endedAt: now }
-          : block
-      )
+      return updateBlock(next, index, (block) => {
+        if (block.type === 'thinking' && block.startedAt !== undefined && block.endedAt === undefined) {
+          return { ...block, endedAt: now }
+        }
+        if (block.type === 'tool_use') {
+          // 解析累积的 JSON；失败时保留空对象，由运行器报错给模型
+          const raw = block.rawInput ?? ''
+          let input: Record<string, unknown> = {}
+          try {
+            const parsed: unknown = raw.trim() ? JSON.parse(raw) : {}
+            input = typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {}
+          } catch {
+            input = {}
+          }
+          return { ...block, input, rawInput: undefined, endedAt: now }
+        }
+        return block
+      })
     }
     case 'message_delta':
       return {
@@ -170,10 +193,16 @@ export const getReplyText = (reply: AssistantMessage) =>
  * 服务端模板提示不能作为续写前缀。
  */
 export const canContinueReply = (reply: AssistantMessage): boolean => {
+  // 有未完成的工具调用（stop_reason 为 tool_use 但没有对应结果）不能续写
+  const pendingToolUse =
+    reply.stopReason === 'tool_use' &&
+    reply.blocks.some(
+      (block) => block.type === 'tool_use' && !reply.tools?.some((round) => round.call.id === block.id)
+    )
   if (
     !reply.prefix ||
     reply.stopReason === 'refusal' ||
-    reply.stopReason === 'tool_use' ||
+    pendingToolUse ||
     reply.blocks.some(
       (block) =>
         block.type === 'server_tool_use' ||
@@ -186,7 +215,7 @@ export const canContinueReply = (reply: AssistantMessage): boolean => {
   }
   return (
     reply.status === 'stopped' ||
-    (reply.status === 'done' && reply.stopReason === 'max_tokens')
+    (reply.status === 'done' && (reply.stopReason === 'max_tokens' || reply.stopReason === 'tool_use'))
   )
 }
 
@@ -219,9 +248,10 @@ const toUserParam = ({ content, files }: UserMessage): MessageParam => {
  *   省略历史思考后仍保留其前后正文的空行；
  * - 工具调用和结果只保留 kind 为 read_link 的块，其他历史工具块不回传；
  * - 阅读链接结果原样回传，保留 signature：服务端解密后将页面拼回该轮提问末尾；
+ * - 客户端 tool_use 块：历史轮次里回传（与紧随的 tool_result 成对），见 toRequestMessages；
  */
 const toAssistantParam = (
-  { blocks }: AssistantMessage,
+  { blocks, tools }: AssistantMessage,
   prefix = false,
   thinking = false
 ): Extract<MessageParam, { role: 'assistant' }> => {
@@ -262,6 +292,11 @@ const toAssistantParam = (
       // 续写保留本轮思考，历史轮次的思考省略。
       const { type, thinking, signature } = block
       content.push({ type, thinking, signature: signature ?? '' })
+    } else if (block.type === 'tool_use') {
+      // 客户端工具调用：只回传有对应结果的那些（结果在 tools 字段里，紧随其后以 tool_result 回传）
+      if (tools?.some((round) => round.call.id === block.id)) {
+        content.push({ type: 'tool_use', id: block.id, name: block.name, input: block.input })
+      }
     } else if (
       block.type === 'server_tool_use' &&
       block.kind === 'read_link' &&
@@ -281,6 +316,64 @@ const toAssistantParam = (
     role: 'assistant',
     content: content.filter((block) => block.type !== 'text' || block.text !== ''),
   }
+}
+
+/**
+ * 一条 assistant 回复可能包含多轮工具往返：assistant(tool_use) → user(tool_result) → assistant(...)…
+ * 把它展开成协议要求的交替序列。返回的数组以 assistant 结尾。
+ */
+const expandAssistantWithTools = (reply: AssistantMessage, prefix: boolean, thinking: boolean): MessageParam[] => {
+  const rounds = reply.tools ?? []
+  if (rounds.length === 0) {
+    return [toAssistantParam({ ...reply, tools: [] }, prefix, thinking)]
+  }
+  const byCall = new Map(rounds.map((round) => [round.call.id, round]))
+  const segments: MessageParam[] = []
+  let currentBlocks: ReplyBlock[] = []
+  const flushAssistant = () => {
+    if (currentBlocks.length === 0) {
+      return
+    }
+    const param = toAssistantParam({ ...reply, blocks: currentBlocks, tools: [] }, false, false)
+    if (param.content.length > 0) {
+      segments.push(param)
+    }
+    currentBlocks = []
+  }
+  const pendingResults: ClientToolResultBlock[] = []
+  const flushResults = () => {
+    if (pendingResults.length === 0) {
+      return
+    }
+    segments.push({ role: 'user', content: [...pendingResults] })
+    pendingResults.length = 0
+  }
+  for (const block of reply.blocks) {
+    if (block.type === 'tool_use') {
+      const round = byCall.get(block.id)
+      if (round) {
+        // 把到此刻为止的内容作为一段 assistant，然后是 tool_result
+        currentBlocks.push(block)
+        flushAssistant()
+        pendingResults.push({ ...round.result })
+        flushResults()
+        continue
+      }
+    }
+    currentBlocks.push(block)
+  }
+  flushAssistant()
+  // 最后一段 assistant（工具之后的正文）允许作为续写前缀
+  const lastToolIndex = reply.blocks.reduce((last, block, index) => (block.type === 'tool_use' ? index : last), -1)
+  const last = segments.at(-1)
+  if (last && last.role === 'assistant' && lastToolIndex >= 0 && (prefix || thinking)) {
+    segments[segments.length - 1] = toAssistantParam(
+      { ...reply, blocks: reply.blocks.slice(lastToolIndex + 1), tools: [] },
+      prefix,
+      thinking
+    )
+  }
+  return segments.length > 0 ? segments : [toAssistantParam({ ...reply, tools: [] }, prefix, thinking)]
 }
 
 /** 历史中会进入请求上下文的轮次：提问后紧跟可用回答的才保留 */
@@ -322,21 +415,23 @@ export const toRequestMessages = (
       continue
     }
     appendReminder(reply.latestReminder)
-    messages.push(toUserParam(user), toAssistantParam(reply))
+    messages.push(toUserParam(user), ...expandAssistantWithTools(reply, false, false))
   }
   appendReminder(latestReminder)
   messages.push(toUserParam(question))
   if (prefix?.prefix) {
-    const assistant = toAssistantParam(prefix, true, thinking)
+    const segments = expandAssistantWithTools(prefix, true, thinking)
     // 没有非空白正文或有效思考时直接重发原问题，避免服务端拒绝空 Prefill。
+    const assistant = segments.at(-1)
     if (
+      assistant?.role === 'assistant' &&
       assistant.content.some(
         (block) =>
           (block.type === 'text' && block.text.trim()) ||
           (block.type === 'thinking' && block.thinking.trim())
       )
     ) {
-      messages.push(assistant)
+      messages.push(...segments)
     }
   }
   return messages

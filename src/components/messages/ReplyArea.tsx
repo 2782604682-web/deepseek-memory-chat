@@ -1,4 +1,4 @@
-import { useTranslate } from '../../i18n/index.js'
+import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import clsx from 'clsx'
 import { memo, useEffect, useState, type ReactNode } from 'react'
 import {
@@ -8,17 +8,21 @@ import {
   IconChevronRightOutline14,
   IconCheckedOutline14,
   IconCloseFill14,
+  IconDataOutline16,
   IconLinkOutline16,
   IconRightUpOutline14,
   IconSearchOutline16,
   IconSearchWarningOutline16,
   IconThinkOutline16,
+  IconWarningOutline16,
 } from '../base/icons.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
+import type { PipelineTrace } from '../../services/chat/contextPipeline.js'
 import {
   getAreaTitle,
   isDeepSearchKind,
   isImageSearchKind,
+  type ClientToolStep,
   type FindStep,
   type OpenStep,
   type PageItem,
@@ -68,7 +72,7 @@ export const ReplyArea = memo(function ReplyArea({
   const [open, setOpen] = useState(true)
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
-  if (view.steps.length === 0 && !(message.thinking && streaming)) {
+  if (view.steps.length === 0 && !(message.thinking && streaming) && !message.trace) {
     return null
   }
   // 未记录请求开关时，按是否有思考内容显示标题。
@@ -100,9 +104,43 @@ export const ReplyArea = memo(function ReplyArea({
           ))}
         </div>
       ) : null}
+      {message.trace ? <ContextNotice trace={message.trace} /> : null}
     </div>
   )
 })
+
+/**
+ * 本轮上下文的透明信息：注入了哪些记忆/世界书、压缩与省略了多少历史。
+ * 只展示，不影响请求；鼠标悬停可看具体文件名。
+ */
+const ContextNotice = ({ trace }: { trace: PipelineTrace }) => {
+  const t = useTranslate()
+  const bits: string[] = []
+  if (trace.memory.length > 0) {
+    bits.push(t('memoryInjectInfo', { count: trace.memory.length }))
+  }
+  if (trace.compactedMessages > 0) {
+    bits.push(t('contextSummaryTitle', { count: trace.compactedMessages }))
+  }
+  if (trace.omittedRounds > 0) {
+    bits.push(
+      t('contextOmittedWarning', { count: trace.omittedRounds, tokens: trace.omittedTokens })
+    )
+  }
+  if (bits.length === 0) {
+    return null
+  }
+  const detail = [
+    ...trace.memory.map((item) => item.path),
+    ...trace.world.map((hit) => hit.entry.name),
+  ].join('、')
+  return (
+    <div className={styles.contextNotice} title={detail || undefined}>
+      <IconDataOutline16 />
+      <span>{bits.join(' · ')}</span>
+    </div>
+  )
+}
 
 const stepKey = (step: Step, index: number) =>
   step.type === 'thinking' || step.type === 'text' || step.type === 'search'
@@ -158,6 +196,8 @@ const StepItem = ({
       return <FindRow step={step} isLast={isLast} />
     case 'read_link':
       return <ReadLinkRow step={step} isLast={isLast} />
+    case 'client_tool':
+      return <ClientToolRow step={step} isLast={isLast} />
     default:
       return null
   }
@@ -389,6 +429,85 @@ const ReadLinkRow = ({ step, isLast }: { step: ReadLinkStep; isLast: boolean }) 
       {step.links.map((link) => (
         <PageLink key={link.id} page={link} />
       ))}
+    </ToolRow>
+  )
+}
+
+/** 客户端工具名到文案的映射；未收录的工具直接显示原始名 */
+const TOOL_LABELS: Record<string, TranslationKey> = {
+  memory_list: 'toolMemoryList',
+  memory_read: 'toolMemoryRead',
+  memory_write: 'toolMemoryWrite',
+  memory_append: 'toolMemoryAppend',
+  memory_str_replace: 'toolMemoryStrReplace',
+  memory_delete: 'toolMemoryDelete',
+  get_current_time: 'toolGetCurrentTime',
+  calculate: 'toolCalculate',
+  fetch_url: 'toolFetchUrl',
+  search_conversation: 'toolSearchConversation',
+}
+
+/** 挑一个最能说明「这次调用了什么」的参数显示在工具名后面 */
+const toolArgument = (input: Record<string, unknown>): string | null => {
+  for (const key of ['path', 'url', 'expression', 'query']) {
+    const value = input[key]
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim()
+    }
+  }
+  return null
+}
+
+/** 客户端工具调用（Agent 模式）：工具名 + 关键参数 + 状态，结果可展开查看 */
+const ClientToolRow = ({ step, isLast }: { step: ClientToolStep; isLast: boolean }) => {
+  const t = useTranslate()
+  const [open, setOpen] = useState(false)
+  const label = TOOL_LABELS[step.name] ? t(TOOL_LABELS[step.name]!) : step.name
+  const status =
+    step.status === 'wip'
+      ? t('toolStatusRunning')
+      : step.status === 'failed'
+        ? t('toolStatusFailed')
+        : t('toolStatusDone')
+  const argument = toolArgument(step.input)
+  const seconds = step.elapsedMs === null ? null : (step.elapsedMs / 1000).toFixed(1)
+  return (
+    <ToolRow
+      icon={step.status === 'failed' ? <IconWarningOutline16 /> : <IconDataOutline16 />}
+      isLast={isLast}
+    >
+      <button
+        type="button"
+        className={styles.clientToolHead}
+        onClick={() => setOpen((value) => !value)}
+        disabled={!step.result}
+      >
+        <span className={clsx(styles.intro, step.status === 'wip' && styles.shimmer)}>{label}</span>
+        {argument ? <span className={styles.clientToolArg}>{argument}</span> : null}
+        <span
+          className={clsx(
+            styles.clientToolState,
+            step.status === 'failed' && styles.clientToolStateFailed
+          )}
+        >
+          {status}
+        </span>
+        {seconds ? <span className={styles.clientToolTime}>{seconds}s</span> : null}
+        {step.result ? (
+          open ? (
+            <IconChevronDownOutline14 />
+          ) : (
+            <IconChevronRightOutline14 />
+          )
+        ) : null}
+      </button>
+      {open && step.result ? (
+        <pre
+          className={clsx(styles.clientToolOutput, step.result.isError && styles.clientToolError)}
+        >
+          {step.result.content}
+        </pre>
+      ) : null}
     </ToolRow>
   )
 }
