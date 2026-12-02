@@ -92,7 +92,14 @@ const pullSessions = async (): Promise<void> => {
       title: row.title,
       createdAt: toEpoch(row.created_at),
       updatedAt: remoteUpdated,
-      messages: payload.messages,
+      messages: payload.messages.map((message) =>
+        // 云端快照不可能正在流式：残留的 streaming/pending 收敛成 stopped，
+        // 否则另一端会显示"继续生成"，看起来像回复没写完
+        message.role === 'assistant' &&
+        (message.status === 'streaming' || message.status === 'pending')
+          ? { ...message, status: 'stopped' as const }
+          : message
+      ),
       rootMessageId: payload.rootMessageId,
     }
     await db.saveSession(session)
@@ -134,6 +141,28 @@ const pushSession = async (sessionId: string): Promise<void> => {
   }
 }
 
+/** 实际推送待同步队列；全量同步时也要用，所以不检查 running 标记 */
+const drainPending = async (): Promise<void> => {
+  const ids = [...useSync.getState().pending]
+  for (const id of ids) {
+    await pushSession(id)
+    useSync.setState((s) => {
+      const pending = new Set(s.pending)
+      pending.delete(id)
+      return { pending }
+    })
+  }
+}
+
+/** 把本地所有会话加入待推送队列（登录后首次同步用：登录前产生的会话从没被标记过） */
+const markAllLocalDirty = async (): Promise<void> => {
+  const db = await import('../chat/db.js')
+  const summaries = await db.loadSessionSummaries()
+  useSync.setState((state) => ({
+    pending: new Set([...state.pending, ...summaries.map((item) => item.id)]),
+  }))
+}
+
 /** 推送所有待同步的会话 */
 export const pushPending = async (): Promise<void> => {
   const state = useSync.getState()
@@ -141,16 +170,8 @@ export const pushPending = async (): Promise<void> => {
     return
   }
   useSync.setState({ running: true, error: null })
-  const ids = [...state.pending]
   try {
-    for (const id of ids) {
-      await pushSession(id)
-      useSync.setState((s) => {
-        const pending = new Set(s.pending)
-        pending.delete(id)
-        return { pending }
-      })
-    }
+    await drainPending()
     useSync.setState({ lastSyncAt: Date.now() })
   } catch (error) {
     setError(error)
@@ -212,7 +233,9 @@ export const fullSync = async (): Promise<void> => {
     await pullWorld()
     await pullCompaction()
     await pullSessions()
-    await pushPending()
+    // 登录前产生的会话从未标记为脏，首次同步要一并补齐
+    await markAllLocalDirty()
+    await drainPending()
     useSync.setState({ lastSyncAt: Date.now() })
   } catch (error) {
     setError(error)
