@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { bindAuthEvents, sendCode, signOut, startOAuth, syncApiKeyUp, useAuth, verifyCode } from '../../services/cloud/auth.js'
-import { fullSync, useSync } from '../../services/cloud/sync.js'
+import { fullSync, countLocalSessions, countRemoteSessions, pushAllSessions, useSync } from '../../services/cloud/sync.js'
 import { setMemorySetting, useSettings } from '../../services/settings.js'
 import { Button } from '../base/Button.js'
 import cellStyles from './Settings.module.css'
@@ -34,6 +34,7 @@ export const AccountPanel = () => {
         <div className={cellStyles.description}>{t('accountDescription')}</div>
       </div>
       {!ready ? <div className={styles.hint}>…</div> : user ? <SignedIn /> : <SignInForm />}
+      {user ? <SyncDiagnostics /> : null}
       <div className={cellStyles.cell + ' ' + cellStyles.row}>
         <div className={cellStyles.text}>
           <div className={cellStyles.label}>{t('accountSyncEnabled')}</div>
@@ -189,3 +190,67 @@ const SignInForm = () => {
 }
 
 const clsx = (...values: (string | false | null | undefined)[]) => values.filter(Boolean).join(' ')
+
+/**
+ * 同步诊断：把「本地有几个对话 / 云端有几个」直接摆出来，
+ * 再给一个一键补传按钮。同步出问题时不用靠猜，也不用开控制台。
+ */
+const SyncDiagnostics = () => {
+  const t = useTranslate()
+  const [local, setLocal] = useState<number | null>(null)
+  const [remote, setRemote] = useState<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<string | null>(null)
+
+  const refresh = async () => {
+    setLocal(await countLocalSessions().catch(() => null))
+    setRemote(await countRemoteSessions().catch(() => null))
+  }
+
+  useEffect(() => {
+    void refresh()
+  }, [])
+
+  return (
+    <div className={cellStyles.cell + ' ' + cellStyles.row}>
+      <div className={cellStyles.text}>
+        <div className={cellStyles.label}>{t('accountDiagTitle')}</div>
+        <div className={cellStyles.description}>
+          {t('accountDiagCounts', {
+            local: local ?? '—',
+            remote: remote ?? '—',
+          })}
+        </div>
+        {result ? <div className={cellStyles.description}>{result}</div> : null}
+      </div>
+      <div className={styles.editorFlags}>
+        <Button variant="outlined" size="s" disabled={busy} onClick={() => void refresh()}>
+          {t('accountDiagRefresh')}
+        </Button>
+        <Button
+          variant="outlined"
+          size="s"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true)
+            setResult(null)
+            try {
+              const res = await pushAllSessions()
+              setResult(
+                t('accountPushAllResult', { ok: res.ok, failed: res.failed }) +
+                  (res.error ? ` · ${res.error}` : '')
+              )
+              await refresh()
+            } catch (error) {
+              setResult(error instanceof Error ? error.message : String(error))
+            } finally {
+              setBusy(false)
+            }
+          }}
+        >
+          {t('accountPushAll')}
+        </Button>
+      </div>
+    </div>
+  )
+}

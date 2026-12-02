@@ -165,6 +165,55 @@ const pushSession = async (sessionId: string): Promise<void> => {
   }
 }
 
+/** 立即上传本地全部会话；返回结果，供设置面板显示诊断信息 */
+export const pushAllSessions = async (): Promise<{
+  ok: number
+  failed: number
+  error: string | null
+}> => {
+  const db = await import('../chat/db.js')
+  const summaries = await db.loadSessionSummaries()
+  useSync.setState({ active: true })
+  let ok = 0
+  let failed = 0
+  let firstError: string | null = null
+  for (const item of summaries) {
+    try {
+      await pushSession(item.id)
+      ok += 1
+    } catch (error) {
+      failed += 1
+      firstError ??= error instanceof Error ? error.message : String(error)
+    }
+  }
+  if (ok > 0) {
+    useSync.setState({ lastSyncAt: Date.now() })
+  }
+  if (firstError) {
+    setError(firstError)
+  }
+  return { ok, failed, error: firstError }
+}
+
+/** 本地会话条数，用于诊断「到底有没有可上传的东西」 */
+export const countLocalSessions = async (): Promise<number> => {
+  const db = await import('../chat/db.js')
+  return (await db.loadSessionSummaries()).length
+}
+
+/** 云端可见会话条数 */
+export const countRemoteSessions = async (): Promise<number | null> => {
+  const { data, error } = await cloud.database
+    .from('sessions')
+    .select('id, deleted')
+    .limit(1000)
+  if (error) {
+    setError(error)
+    return null
+  }
+  return (data ?? []).filter((row) => !(row as { deleted?: boolean }).deleted).length
+}
+
 /** 实际推送待同步队列；全量同步时也要用，所以不检查 running 标记 */
 const drainPending = async (): Promise<void> => {
   const ids = [...useSync.getState().pending]
