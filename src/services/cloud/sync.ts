@@ -80,11 +80,13 @@ const pullSessions = async (): Promise<void> => {
       }
       continue
     }
-    if (local && remoteUpdated <= local.updatedAt + 50) {
-      continue
-    }
     const payload = row.data as Partial<Session> | null
     if (!payload || typeof payload !== 'object' || !Array.isArray(payload.messages)) {
+      continue
+    }
+    // 早期版本把 updated_at 写成了推送时刻，本地的假时间戳会永远压过云端真实值，
+    // 因此除了时间比较，再用「消息条数更多」作为兜底判据
+    if (local && remoteUpdated <= local.updatedAt + 50 && payload.messages.length <= local.messages.length) {
       continue
     }
     const session: Session = {
