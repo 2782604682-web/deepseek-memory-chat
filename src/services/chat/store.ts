@@ -1034,6 +1034,29 @@ const MAX_COMPACT_MESSAGES = 1_000
 const COMPACT_COOLDOWN_MS = 60_000
 /** 各会话上次发起压缩的时间，用于节流 */
 const lastCompactAt = new Map<string, number>()
+
+/**
+ * 新建一个空会话并切换过去，返回新会话 id。
+ * 供「带着摘要开新对话」使用：调用方随后把摘要写成该会话的 checkpoint。
+ */
+export const createSession = (title = ''): string => {
+  const now = Date.now()
+  const session: Session = {
+    id: createId(),
+    title,
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+    rootMessageId: null,
+  }
+  touchSession(session.id)
+  set((state) => ({
+    sessions: [toSessionSummary(session), ...state.sessions],
+    sessionCache: { ...state.sessionCache, [session.id]: session },
+    activeId: session.id,
+  }))
+  return session.id
+}
 export const compactSession = async (
   sessionId: string,
   history: Message[],

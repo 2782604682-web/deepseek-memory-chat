@@ -250,6 +250,10 @@ export const en = {
   contextOmittedWarning:
     'Only the last {sent} turns were sent; {omitted} earlier turns were left out (~{tokens} tokens)',
   contextClearCheckpoint: 'Clear summary (restore full history)',
+  contextCarryToNewChat: 'Start new chat with this summary',
+  contextCarryTitle: 'Continued conversation',
+  contextCarryDone: 'New conversation created with the summary',
+  contextNoActiveChat: 'Open a conversation to compact it or carry its summary',
   tokensUnit: '{count} tokens',
   agentTitle: 'Agent mode',
   agentDescription: 'Lets the model call client-side tools: memory read/write, current time, calculator, web fetch and in-conversation search. Every call is shown in the reply.',

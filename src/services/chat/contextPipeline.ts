@@ -105,8 +105,11 @@ export const buildContext = async (options: {
     const checkpoint = await getLatestCheckpoint(sessionId)
     if (checkpoint) {
       const covered = new Set(checkpoint.coveredIds)
-      // 锚点不在当前分支上（切分支了）→ 该 checkpoint 对当前路径无效
-      const anchorOnPath = history.some((message) => message.id === checkpoint.afterMessageId)
+      // 锚点不在当前分支上（切分支了）→ 该 checkpoint 对当前路径无效。
+      // afterMessageId 为 null 表示「继承来的摘要」：没有覆盖任何原文，直接用在新会话开头。
+      const anchorOnPath =
+        checkpoint.afterMessageId === null ||
+        history.some((message) => message.id === checkpoint.afterMessageId)
       if (anchorOnPath) {
         effectiveHistory = history.filter((message) => !covered.has(message.id))
         trace.compactedMessages = history.length - effectiveHistory.length

@@ -3,8 +3,10 @@ import { useTranslate } from '../../i18n/index.js'
 import { SAFE_HISTORY_TOKENS, setMemorySetting, useSettings } from '../../services/settings.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
-import { getLatestCheckpoint, deleteCheckpoints } from '../../services/chat/compactionStore.js'
-import { compactSession } from '../../services/chat/store.js'
+import { getLatestCheckpoint, deleteCheckpoints, saveCheckpoint } from '../../services/chat/compactionStore.js'
+import { compactSession, createSession } from '../../services/chat/store.js'
+import { createId } from '../../utils/id.js'
+import { closeSettings } from './settingsDialogState.js'
 import { estimateLocalMessageTokens } from '../../services/chat/contextBudget.js'
 import type { CompactionCheckpoint } from '../../services/chat/compaction.js'
 import { Button } from '../base/Button.js'
@@ -91,8 +93,7 @@ export const ContextPanel = () => {
           <label className={styles.budgetLabel}>{t('contextCompactKeep')} <input {...num('compactKeepRecentRounds', 1, 30)} /></label>
         </div>
       ) : null}
-      {activeId && session ? (
-        <Cell
+      {activeId && session ? (        <Cell
           label={session.title || t('untitledChat')}
           description={
             checkpoint
@@ -155,6 +156,31 @@ export const ContextPanel = () => {
                 {busy ? t('contextCompacting') : t('contextCompactNow')}
               </Button>
               {checkpoint ? (
+                <Button
+                  variant="outlined"
+                  size="s"
+                  onClick={async () => {
+                    // 把当前摘要作为新会话的起点：新对话里没有原文，但模型知道之前发生了什么
+                    const nextId = createSession(session.title ? `${session.title}·续` : t('contextCarryTitle'))
+                    await saveCheckpoint({
+                      id: createId(),
+                      sessionId: nextId,
+                      afterMessageId: null,
+                      coveredIds: [],
+                      summary: checkpoint.summary,
+                      model: checkpoint.model,
+                      coveredTokens: 0,
+                      createdAt: Date.now(),
+                      revision: 1,
+                    })
+                    setMessage(t('contextCarryDone'))
+                    closeSettings()
+                  }}
+                >
+                  {t('contextCarryToNewChat')}
+                </Button>
+              ) : null}
+              {checkpoint ? (
                 <Button variant="dangerOutlined" size="s" onClick={() => setConfirmClear(true)}>
                   {t('contextClearCheckpoint')}
                 </Button>
@@ -162,7 +188,10 @@ export const ContextPanel = () => {
             </div>
           }
         />
-      ) : null}
+      ) : (
+        // 没有打开对话时也给个说明，避免整块消失让人以为功能没了
+        <Cell label={t('contextSummaryEmpty')} description={t('contextNoActiveChat')} />
+      )}
       {message ? <div className={styles.hint}>{message}</div> : null}
       {showSummary && checkpoint ? (
         <Modal title={t('contextShowSummary')} className={styles.worldEditor} closable onClose={() => setShowSummary(false)}>
