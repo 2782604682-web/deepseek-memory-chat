@@ -66,6 +66,27 @@ export const deleteCheckpoints = async (sessionId: string): Promise<void> => {
   }
 }
 
+/**
+ * 清掉指向已不存在会话的摘要。
+ * 导入归档会整体替换对话、生成全新的消息 id，旧摘要的锚点再也命中不了，
+ * 留着只会在「全部对话的摘要」里堆成孤儿，还占同步体积。
+ */
+export const pruneOrphanCheckpoints = async (keepSessionIds: string[]): Promise<number> => {
+  const keep = new Set(keepSessionIds)
+  const all = await list()
+  const remaining = all.filter((item) => keep.has(item.sessionId))
+  if (remaining.length === all.length) {
+    return 0
+  }
+  const removed = all.filter((item) => !keep.has(item.sessionId))
+  await persistAll(remaining)
+  const { pushCompactionDelete } = await import('../cloud/sync.js')
+  for (const item of removed) {
+    void pushCompactionDelete(item.id)
+  }
+  return removed.length
+}
+
 export const mergeCheckpoints = async (remote: CompactionCheckpoint[]): Promise<void> => {
   const local = await list()
   const byId = new Map(local.map((item) => [item.id, item]))

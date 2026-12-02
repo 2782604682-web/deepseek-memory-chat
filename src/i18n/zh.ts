@@ -296,6 +296,8 @@ export const zh = {
   accountDiagRefresh: '重新检查',
   accountPushAll: '立即上传全部对话',
   accountPushAllResult: '已上传 {ok} 个，失败 {failed} 个',
+  syncPausedNotice: '云同步已暂停：当前未登录，新对话只保存在本机。',
+  syncPausedAction: '去登录',
   accountApiKeySynced: 'API Key 已加密同步',
   accountLoginRequired: '请先登录',
   accountLoginSuccess: '登录成功',

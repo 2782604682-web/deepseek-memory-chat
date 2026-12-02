@@ -31,7 +31,7 @@ import {
 import { buildContext } from './contextPipeline.js'
 import { runAgent } from './agent.js'
 import { COMPACTION_PROMPT, planCompaction, toTranscript, type CompactionCheckpoint } from './compaction.js'
-import { getLatestCheckpoint, saveCheckpoint, deleteCheckpoints } from './compactionStore.js'
+import { getLatestCheckpoint, saveCheckpoint, deleteCheckpoints, pruneOrphanCheckpoints } from './compactionStore.js'
 import { estimateLocalMessageTokens } from './contextBudget.js'
 import {
   appendMemoryFile,
@@ -439,6 +439,8 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     unsavedSessions.clear()
     pendingFiles.clear()
     clearAllDrafts()
+    // 导入的对话是全新 id，旧摘要的锚点再也命中不了：直接清掉，别留成孤儿
+    void pruneOrphanCheckpoints(summaries.map((item) => item.id)).catch(() => undefined)
     set({
       ready: true,
       initError: false,

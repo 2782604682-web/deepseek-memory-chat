@@ -306,6 +306,8 @@ export const en = {
   accountDiagRefresh: 'Check again',
   accountPushAll: 'Upload all conversations now',
   accountPushAllResult: 'Uploaded {ok}, failed {failed}',
+  syncPausedNotice: 'Cloud sync paused: you are signed out, new chats stay on this device.',
+  syncPausedAction: 'Sign in',
   accountApiKeySynced: 'API Key encrypted and synced',
   accountLoginRequired: 'Please sign in first',
   accountLoginSuccess: 'Signed in',
