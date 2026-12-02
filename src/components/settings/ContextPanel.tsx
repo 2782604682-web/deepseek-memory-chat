@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { setMemorySetting, useSettings } from '../../services/settings.js'
+import { SAFE_HISTORY_TOKENS, setMemorySetting, useSettings } from '../../services/settings.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { getVisibleMessages } from '../../services/chat/branches.js'
 import { getLatestCheckpoint, deleteCheckpoints } from '../../services/chat/compactionStore.js'
@@ -72,7 +72,7 @@ export const ContextPanel = () => {
       />
       {s.contextBudgetEnabled ? (
         <div className={styles.budgetRow}>
-          <label className={styles.budgetLabel}>{t('contextMaxHistory')} <input {...num('maxHistoryTokens', 2000, 200000)} step={2000} /> <span className={styles.unit}>tokens</span></label>
+          <label className={styles.budgetLabel}>{t('contextMaxHistory')} <input {...num('maxHistoryTokens', 2000, SAFE_HISTORY_TOKENS)} step={1000} /> <span className={styles.unit}>tokens</span></label>
           <label className={styles.budgetLabel}>{t('contextKeepRecent')} <input {...num('keepRecentRounds', 0, 20)} /></label>
         </div>
       ) : null}
@@ -87,7 +87,7 @@ export const ContextPanel = () => {
       />
       {s.autoCompact ? (
         <div className={styles.budgetRow}>
-          <label className={styles.budgetLabel}>{t('contextCompactThreshold')} <input {...num('compactThresholdTokens', 4000, 200000)} step={2000} /> <span className={styles.unit}>tokens</span></label>
+          <label className={styles.budgetLabel}>{t('contextCompactThreshold')} <input {...num('compactThresholdTokens', 4000, SAFE_HISTORY_TOKENS)} step={1000} /> <span className={styles.unit}>tokens</span></label>
           <label className={styles.budgetLabel}>{t('contextCompactKeep')} <input {...num('compactKeepRecentRounds', 1, 30)} /></label>
         </div>
       ) : null}

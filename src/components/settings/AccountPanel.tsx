@@ -102,7 +102,7 @@ const SignedIn = () => {
             }
           }}
         >
-          {t('memorySave')}
+          {t('accountApiKeySyncNow')}
         </Button>
       </div>
     </>

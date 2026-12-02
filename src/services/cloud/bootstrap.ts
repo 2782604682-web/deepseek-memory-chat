@@ -2,7 +2,7 @@ import { setApiKey, useSettings } from '../settings.js'
 import { loadCheckpoints } from '../chat/compactionStore.js'
 import { loadMemoryFiles } from '../chat/memoryStore.js'
 import { loadWorldEntries } from '../chat/worldStore.js'
-import { bindAuthEvents, initAuth, pullApiKey, useAuth } from './auth.js'
+import { bindAuthEvents, initAuth, pullApiKey, syncApiKeyUp, useAuth } from './auth.js'
 import { deactivateSync, fullSync } from './sync.js'
 
 /**
@@ -15,18 +15,23 @@ import { deactivateSync, fullSync } from './sync.js'
 
 let started = false
 
-/** 已登录但本机没有 API Key 时，从云端取回解密后的 Key */
-const fillApiKey = async (uid: string): Promise<void> => {
-  if (useSettings.getState().apiKey) {
-    return
-  }
+/**
+ * 登录后对齐 API Key：本地没有就从云端解密取回；云端没有就把本地的加密上传。
+ * 两边都有时保留本地（多半是刚改过），避免把新 Key 覆盖成旧值。
+ */
+const reconcileApiKey = async (uid: string): Promise<void> => {
+  const local = useSettings.getState().apiKey
   try {
-    const key = await pullApiKey(uid)
-    if (key) {
-      setApiKey(key)
+    const remote = await pullApiKey(uid)
+    if (!local && remote) {
+      setApiKey(remote)
+      return
+    }
+    if (local && !remote) {
+      await syncApiKeyUp(local, uid)
     }
   } catch {
-    // 解密失败（换账号、密文损坏）时保持未填状态，让用户重新输入
+    // 解密失败（换账号、密文损坏）时保持现状，让用户重新填写
   }
 }
 
@@ -48,7 +53,7 @@ export const bootstrapApp = async (): Promise<void> => {
   const syncOn = () => useSettings.getState().cloudSyncEnabled
   const user = useAuth.getState().user
   if (user) {
-    await fillApiKey(user.id)
+    await reconcileApiKey(user.id)
     if (syncOn()) {
       void fullSync()
     }
@@ -57,7 +62,7 @@ export const bootstrapApp = async (): Promise<void> => {
   // 登录成功 / 退出登录时切换同步状态
   useAuth.subscribe((state, previous) => {
     if (state.user && state.user.id !== previous.user?.id) {
-      void fillApiKey(state.user.id)
+      void reconcileApiKey(state.user.id)
       if (syncOn()) {
         void fullSync()
       }

@@ -1023,8 +1023,11 @@ const createToolContext = (sessionId: string, signal: AbortSignal, history: () =
  * 失败不阻塞发送（保留原文）；同一会话同时只压缩一次。
  */
 const compacting = new Set<string>()
-/** 单次压缩最多打包多少 token：超长历史分段压，避免一次请求撑爆上下文 */
-const MAX_COMPACT_TOKENS = 60_000
+/**
+ * 单次压缩最多打包多少 token。服务端输入上限约 32768，
+ * 这里再留出提示词与旧摘要的余量，避免再次触发 user input too long。
+ */
+const MAX_COMPACT_TOKENS = 16_000
 /** 单次压缩最多覆盖多少条消息，避免极短消息把一次请求拉得过长 */
 const MAX_COMPACT_MESSAGES = 1_000
 /** 同一会话两次自动压缩的最小间隔 */

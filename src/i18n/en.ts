@@ -292,6 +292,7 @@ export const en = {
   accountSyncError: 'Sync error: {message}',
   accountSyncNow: 'Sync now',
   accountApiKeySync: 'Encrypt and sync API Key to cloud',
+  accountApiKeySyncNow: 'Encrypt & upload',
   accountApiKeySynced: 'API Key encrypted and synced',
   accountLoginRequired: 'Please sign in first',
   accountLoginSuccess: 'Signed in',

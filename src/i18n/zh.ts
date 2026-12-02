@@ -283,6 +283,7 @@ export const zh = {
   accountSyncError: '同步出错：{message}',
   accountSyncNow: '立即同步',
   accountApiKeySync: '把 API Key 加密同步到云端',
+  accountApiKeySyncNow: '加密上传',
   accountApiKeySynced: 'API Key 已加密同步',
   accountLoginRequired: '请先登录',
   accountLoginSuccess: '登录成功',

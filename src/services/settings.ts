@@ -74,16 +74,24 @@ type MemorySettings = {
   cloudSyncEnabled: boolean
 }
 
+/**
+ * 服务端单次请求的输入上限。实测报错：`user input too long, N tokens exceeds max 32768 tokens`，
+ * 所以历史预算与压缩包都必须留出 system、提问与输出的余量。
+ */
+export const MAX_INPUT_TOKENS = 32_768
+/** 可安全用于历史 + 压缩的 token 数（预留 system、提问与输出空间） */
+export const SAFE_HISTORY_TOKENS = 20_000
+
 export const DEFAULT_MEMORY_SETTINGS: MemorySettings = {
   memoryEnabled: true,
   worldEnabled: true,
   memoryBudget: 4_000,
   memoryMaxKeywordHits: 4,
   contextBudgetEnabled: true,
-  maxHistoryTokens: 48_000,
+  maxHistoryTokens: SAFE_HISTORY_TOKENS,
   keepRecentRounds: 2,
   autoCompact: true,
-  compactThresholdTokens: 32_000,
+  compactThresholdTokens: 16_000,
   compactKeepRecentRounds: 4,
   agentEnabled: true,
   agentTools: [],
@@ -94,7 +102,14 @@ export const DEFAULT_MEMORY_SETTINGS: MemorySettings = {
 const readMemorySettings = (): MemorySettings => {
   try {
     const parsed = JSON.parse(read(KEYS.memory) ?? 'null') as Partial<MemorySettings> | null
-    return { ...DEFAULT_MEMORY_SETTINGS, ...(parsed ?? {}) }
+    const merged = { ...DEFAULT_MEMORY_SETTINGS, ...(parsed ?? {}) }
+    // 旧版本存过 48k / 32k 这类超出服务端上限的值，读出来时统一收敛，避免继续触发 400
+    merged.maxHistoryTokens = Math.min(Math.max(2_000, merged.maxHistoryTokens), SAFE_HISTORY_TOKENS)
+    merged.compactThresholdTokens = Math.min(
+      Math.max(4_000, merged.compactThresholdTokens),
+      SAFE_HISTORY_TOKENS
+    )
+    return merged
   } catch {
     return { ...DEFAULT_MEMORY_SETTINGS }
   }
